@@ -37,6 +37,7 @@ RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PERMITIDOS = {
     "api.fogos.pt",
     "api.adsb.lol",
+    "opendata.adsb.fi",
     "api.airplanes.live",
     "opensky-network.org",
 }
@@ -75,7 +76,8 @@ def buscar(url):
             return hit[1], hit[2], hit[3]
     cab = dict(CABECALHOS)
     if FOGOS_TOKEN and urllib.parse.urlsplit(url).hostname == "api.fogos.pt":
-        cab["FOGOS-PT-AUTH"] = FOGOS_TOKEN  # só para o fogos.pt
+        cab["FOGOS-PT-AUTH"] = FOGOS_TOKEN  # só para o fogos.pt (a documentação já usou os dois nomes)
+        cab["X-API-Key"] = FOGOS_TOKEN
     pedido = urllib.request.Request(url, headers=cab)
     try:
         with urllib.request.urlopen(pedido, timeout=TEMPO_LIMITE, context=_ssl) as r:

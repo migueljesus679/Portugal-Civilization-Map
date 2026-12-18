@@ -62,6 +62,8 @@ um Cloudflare Worker (`tools/cloudflare-worker.js`), que faz o mesmo que o servi
    - `ORIGENS`, tipo **Text**, com o endereço do teu site, p. ex. `https://o-teu-utilizador.github.io`
      (só esse site pode usar o Worker; sem esta variável qualquer site pode usar o teu Worker, e a tua chave).
 5. Abre `https://<nome-do-worker>.<subdomínio>.workers.dev/ping` — deve mostrar `"ok":true` e `"fogosToken":true`.
+   Se mudares variáveis ou segredos depois de publicar, confirma em **Deployments** que a versão mais recente está
+   ativa (senão: ⋯ → **Promote version**). `…/diagnostico` pergunta uma vez a cada fonte e mostra o que respondeu.
 6. Põe esse endereço (sem `/ping`) em `PROXY_NUVEM`, no ficheiro `js/config.js`, e publica.
    Para experimentar antes, abre o mapa com `?proxy=https://<nome-do-worker>.<subdomínio>.workers.dev`.
 
@@ -107,7 +109,7 @@ segundos, para vários visitantes não multiplicarem os pedidos às fontes.
 | Avisos meteorológicos | [IPMA](https://api.ipma.pt/) | 5 min |
 | Sismos (últimas 48 h) | IPMA (recurso: USGS) | 5 min |
 | Incêndios ativos | [fogos.pt](https://fogos.pt/) (dados ANEPC; precisa de chave e de proxy: Worker ou servidor local) | 5 min |
-| Aviões | [adsb.lol](https://adsb.lol/) (recursos: airplanes.live, [OpenSky](https://opensky-network.org/)) | 15 s (OpenSky: 1 min) |
+| Aviões | [adsb.lol](https://adsb.lol/) (recursos: [adsb.fi](https://adsb.fi/), [airplanes.live](https://airplanes.live/), [OpenSky](https://opensky-network.org/)) | 15 s (OpenSky: 1 min) |
 | Dia e noite | posição real do sol, calculada no navegador | contínuo |
 
 Cada fonte ao vivo é independente: se uma falhar, as outras continuam e a barra inferior diz o que está indisponível

@@ -13,8 +13,16 @@ async function getJSON(url, ms = 15000) {
       throw new Error(e.name === "AbortError" ? "tempo esgotado" : "sem resposta (rede ou bloqueio do navegador)");
     }
     if (!r.ok) {
+      // a explicação da fonte (JSON ou texto/HTML), resumida
       let m = "";
-      try { m = (await r.json()).erro || ""; } catch (e) { /* resposta sem JSON */ }
+      try {
+        const txt = await r.text();
+        try {
+          const j = JSON.parse(txt);
+          m = [j.erro, j.message, j.error, j.detail].find((v) => typeof v === "string") || "";
+        } catch (e) { m = txt.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(); }
+      } catch (e) { /* sem corpo */ }
+      if (m.length > 110) m = m.slice(0, 107) + "…";
       throw new Error("HTTP " + r.status + (m ? ` (${m})` : ""));
     }
     return await r.json();
@@ -266,13 +274,36 @@ export async function loadFires() {
 // ------------------------------------------------------------------ aviões (ADS-B, fontes comunitárias abertas)
 const PLANE_AREAS = [[39.6, -8.0, 250], [32.75, -16.9, 90], [38.4, -27.8, 200]];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// Fontes comunitárias. airplanes.live aceita 1 pedido por segundo; a OpenSky tem quota diária, por isso
-// só é usada em último recurso e no máximo uma vez por minuto (os aviões continuam a mover-se por estimativa).
+// Várias áreas por fonte: o continente é obrigatório; se uma ilha falhar, segue-se sem ela.
+async function areasParallel(areas, mk, ms) {
+  const res = await Promise.allSettled(areas.map((a) => getJSON(via(mk(...a)), ms)));
+  if (res[0].status === "rejected") throw res[0].reason;
+  return res.filter((r) => r.status === "fulfilled").map((r) => r.value);
+}
+async function areasSequential(areas, mk, ms) { // fontes com limite de 1 pedido por segundo
+  const out = [];
+  for (let i = 0; i < areas.length; i++) {
+    try { out.push(await getJSON(via(mk(...areas[i])), ms)); } catch (e) { if (i === 0) throw e; }
+    if (i < areas.length - 1) await sleep(1100);
+  }
+  return out;
+}
+// Fontes comunitárias, por ordem de preferência; usa-se a primeira que responder. adsb.fi e airplanes.live aceitam
+// 1 pedido por segundo; a OpenSky tem quota diária, por isso só é usada em último recurso e no máximo uma vez por
+// minuto (os aviões continuam a mover-se por estimativa entre atualizações).
 const PLANE_SOURCES = [
-  { name: "adsb.lol", get: (areas) => Promise.all(areas.map(([la, lo, nm]) => getJSON(via(`https://api.adsb.lol/v2/lat/${la}/lon/${lo}/dist/${nm}`), 12000))) },
-  { name: "airplanes.live", get: async (areas) => { const out = []; for (const [la, lo, nm] of areas) { out.push(await getJSON(via(`https://api.airplanes.live/v2/point/${la}/${lo}/${nm}`), 12000)); await sleep(1100); } return out; } },
-  { name: "OpenSky", minGap: 60e3, get: async () => [openskyToAc(await getJSON(via("https://opensky-network.org/api/states/all?lamin=36.4&lomin=-10.2&lamax=42.6&lomax=-6"), 15000))] },
+  { name: "adsb.lol", get: (areas) => areasParallel(areas, (la, lo, nm) => `https://api.adsb.lol/v2/lat/${la}/lon/${lo}/dist/${nm}`, 12000) },
+  { name: "adsb.fi", get: (areas) => areasSequential(areas, (la, lo, nm) => `https://opendata.adsb.fi/api/v2/lat/${la}/lon/${lo}/dist/${nm}`, 12000) },
+  { name: "airplanes.live", get: (areas) => areasSequential(areas, (la, lo, nm) => `https://api.airplanes.live/v2/point/${la}/${lo}/${nm}`, 12000) },
+  { name: "OpenSky", minGap: 60e3, get: async () => [openskyToAc(await getJSON(via("https://opensky-network.org/api/states/all?lamin=36.4&lomin=-10.2&lamax=42.6&lomax=-6"), 30000))] },
 ];
+// Uma fonte que recusa (excesso de pedidos, acesso negado) fica em pausa durante algum tempo,
+// para não se insistir a cada 15 s e passar logo às outras.
+const planeCool = new Map(); // nome -> { until, msg }
+function coolFor(msg) {
+  const st = +(/HTTP (\d+)/.exec(msg)?.[1] || 0);
+  return st === 429 ? 90e3 : st === 401 || st === 403 ? 10 * 60e3 : st >= 500 ? 60e3 : msg.includes("tempo esgotado") ? 60e3 : 0;
+}
 function openskyToAc(d) {
   // [icao24, callsign, país, t_pos, t_last, lon, lat, alt_baro(m), no_solo, vel(m/s), rumo, v_vert(m/s), …, alt_geo, squawk]
   return { ac: (d.states || []).map((s) => ({
@@ -287,6 +318,8 @@ export async function loadPlanes() {
     const src = (planeSource + k) % PLANE_SOURCES.length;
     const S = PLANE_SOURCES[src];
     if (S.minGap && planeCache?.src === S.name && Date.now() - planeCache.t < S.minGap) return planeCache.out;
+    const cool = planeCool.get(S.name);
+    if (cool && Date.now() < cool.until) { errs.push(`${S.name}: ${cool.msg} (em pausa)`); continue; }
     try {
       const res = await S.get(PLANE_AREAS);
       planeSource = src;
@@ -305,6 +338,8 @@ export async function loadPlanes() {
       return out;
     } catch (e) {
       errs.push(`${S.name}: ${e.message}`);
+      const ms = coolFor(e.message);
+      if (ms) planeCool.set(S.name, { until: Date.now() + ms, msg: e.message });
     }
   }
   throw new Error(errs.join("; "));
