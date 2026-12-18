@@ -1,0 +1,45 @@
+{
+  "_nota": "Lista curada à mão. Coordenadas aproximadas (precisão ~1 km), suficientes para a grelha.",
+  "wonders": [
+    { "name": "Mosteiro dos Jerónimos e Torre de Belém", "year": 1983, "lon": -9.2068, "lat": 38.6979 },
+    { "name": "Centro Histórico de Angra do Heroísmo", "year": 1983, "lon": -27.2190, "lat": 38.6540 },
+    { "name": "Mosteiro da Batalha", "year": 1983, "lon": -8.8257, "lat": 39.6590 },
+    { "name": "Convento de Cristo em Tomar", "year": 1983, "lon": -8.4190, "lat": 39.6037 },
+    { "name": "Centro Histórico de Évora", "year": 1986, "lon": -7.9077, "lat": 38.5714 },
+    { "name": "Mosteiro de Alcobaça", "year": 1989, "lon": -8.9800, "lat": 39.5481 },
+    { "name": "Paisagem Cultural de Sintra", "year": 1995, "lon": -9.3906, "lat": 38.7876 },
+    { "name": "Centro Histórico do Porto", "year": 1996, "lon": -8.6110, "lat": 41.1407 },
+    { "name": "Arte Rupestre do Vale do Côa", "year": 1998, "lon": -7.1125, "lat": 41.0806 },
+    { "name": "Floresta Laurissilva da Madeira", "year": 1999, "lon": -16.9500, "lat": 32.7650 },
+    { "name": "Centro Histórico de Guimarães", "year": 2001, "lon": -8.2918, "lat": 41.4425 },
+    { "name": "Alto Douro Vinhateiro", "year": 2001, "lon": -7.5460, "lat": 41.1900 },
+    { "name": "Vinha da Ilha do Pico", "year": 2004, "lon": -28.5370, "lat": 38.5110 },
+    { "name": "Cidade-Quartel Fronteiriça de Elvas", "year": 2012, "lon": -7.1630, "lat": 38.8810 },
+    { "name": "Universidade de Coimbra – Alta e Sofia", "year": 2013, "lon": -8.4259, "lat": 40.2077 },
+    { "name": "Real Edifício de Mafra", "year": 2019, "lon": -9.3260, "lat": 38.9369 },
+    { "name": "Santuário do Bom Jesus do Monte", "year": 2019, "lon": -8.3772, "lat": 41.5546 }
+  ],
+  "ports": [
+    { "name": "Porto de Viana do Castelo", "lon": -8.840, "lat": 41.685 },
+    { "name": "Porto de Leixões", "lon": -8.700, "lat": 41.185 },
+    { "name": "Porto de Aveiro", "lon": -8.725, "lat": 40.645 },
+    { "name": "Porto da Figueira da Foz", "lon": -8.860, "lat": 40.147 },
+    { "name": "Porto de Peniche", "lon": -9.380, "lat": 39.354 },
+    { "name": "Porto de Lisboa", "lon": -9.165, "lat": 38.703 },
+    { "name": "Porto de Setúbal", "lon": -8.880, "lat": 38.515 },
+    { "name": "Porto de Sines", "lon": -8.870, "lat": 37.945 },
+    { "name": "Porto de Portimão", "lon": -8.530, "lat": 37.120 },
+    { "name": "Porto de Olhão", "lon": -7.840, "lat": 37.020 },
+    { "name": "Porto do Funchal", "lon": -16.910, "lat": 32.645 },
+    { "name": "Porto do Caniçal", "lon": -16.730, "lat": 32.733 },
+    { "name": "Porto de Ponta Delgada", "lon": -25.660, "lat": 37.737 },
+    { "name": "Porto da Praia da Vitória", "lon": -27.050, "lat": 38.730 },
+    { "name": "Porto da Horta", "lon": -28.620, "lat": 38.530 }
+  ],
+  "mines": [
+    { "name": "Mina de Neves-Corvo (cobre, zinco)", "lon": -7.972, "lat": 37.573 },
+    { "name": "Minas da Panasqueira (volfrâmio)", "lon": -7.735, "lat": 40.155 },
+    { "name": "Mina de Aljustrel (zinco, cobre)", "lon": -8.165, "lat": 37.876 },
+    { "name": "Mina de Sal-gema de Loulé", "lon": -8.020, "lat": 37.130 }
+  ]
+}

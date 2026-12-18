@@ -2,11 +2,11 @@
 <html lang="pt-PT">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>Portugal — Mapa de Civilização em Tempo Real</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;800&family=Alegreya+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;800&family=Alegreya+Sans:ital,wght@0,400;0,500;0,700;1,500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -19,14 +19,19 @@
     </div>
   </div>
   <ul id="resources" aria-label="Indicadores nacionais">
-    <li data-k="temp" title="Temperatura média nas capitais de distrito"><i class="ico ico-temp"></i><b>—</b><span>Temp. média</span></li>
-    <li data-k="fires" title="Ocorrências ativas de incêndio (fogos.pt / ANEPC)"><i class="ico ico-fire"></i><b>—</b><span>Incêndios</span></li>
-    <li data-k="warn" title="Avisos meteorológicos ativos (IPMA)"><i class="ico ico-warn"></i><b>—</b><span>Avisos</span></li>
-    <li data-k="quake" title="Sismos nas últimas 48 h (IPMA)"><i class="ico ico-quake"></i><b>—</b><span>Sismos 48h</span></li>
-    <li data-k="aqi" title="Pior índice europeu de qualidade do ar (Open-Meteo / CAMS)"><i class="ico ico-air"></i><b>—</b><span>Qual. ar</span></li>
+    <li data-k="temp" title="Temperatura média (grelha Open-Meteo sobre o continente)"><i>🌡️</i><b>—</b><span>Temp.</span></li>
+    <li data-k="fires" title="Ocorrências de incêndio ativas (fogos.pt / ANEPC)"><i>🔥</i><b>—</b><span>Incêndios</span></li>
+    <li data-k="warn" title="Avisos meteorológicos em vigor (IPMA)"><i>⚠️</i><b>—</b><span>Avisos</span></li>
+    <li data-k="quake" title="Sismos nas últimas 48 h (IPMA)"><i>〰️</i><b>—</b><span>Sismos</span></li>
+    <li data-k="planes" title="Aviões no ar agora (ADS-B)"><i>✈️</i><b>—</b><span>Aviões</span></li>
+    <li data-k="aqi" title="Pior índice europeu de qualidade do ar nas capitais (Open-Meteo / CAMS)"><i>🍃</i><b>—</b><span>Ar</span></li>
   </ul>
+  <div class="searchbox">
+    <input id="search" type="search" placeholder="Procurar concelho ou monumento…  ( / )" autocomplete="off" spellcheck="false">
+    <ul id="searchlist" hidden></ul>
+  </div>
   <div id="turn">
-    <div class="turn-label">Turno</div>
+    <div id="sun" title="Nascer e pôr do sol em Lisboa"></div>
     <div id="clock">—</div>
     <button id="refresh" title="Atualizar dados agora">↻</button>
   </div>
@@ -38,21 +43,32 @@
   <div id="labels"></div>
   <div id="tooltip" hidden></div>
 
+  <nav id="lensbar" aria-label="Lentes"></nav>
+  <div id="lenslegend" class="panel" hidden></div>
+
   <aside id="layers" class="panel">
     <h2>Camadas</h2>
-    <label><input type="checkbox" data-layer="borders" checked> Fronteiras de distrito</label>
-    <label><input type="checkbox" data-layer="grid" checked> Grelha</label>
-    <label><input type="checkbox" data-layer="weather" checked> Meteorologia</label>
-    <label><input type="checkbox" data-layer="warnings" checked> Avisos IPMA</label>
-    <label><input type="checkbox" data-layer="fires" checked> Incêndios ativos</label>
-    <label><input type="checkbox" data-layer="quakes" checked> Sismos</label>
-    <label><input type="checkbox" data-layer="air" checked> Qualidade do ar</label>
-    <label><input type="checkbox" data-layer="fog" checked> Névoa (fora de Portugal)</label>
-    <div id="legend"></div>
+    <div class="cols">
+      <label><input type="checkbox" data-layer="banners"> Estandartes</label>
+      <label><input type="checkbox" data-layer="borders"> Fronteiras</label>
+      <label><input type="checkbox" data-layer="rivers"> Rios</label>
+      <label><input type="checkbox" data-layer="roads"> Autoestradas</label>
+      <label><input type="checkbox" data-layer="rail"> Ferrovia</label>
+      <label><input type="checkbox" data-layer="resources"> Recursos</label>
+      <label><input type="checkbox" data-layer="grid"> Grelha</label>
+      <label><input type="checkbox" data-layer="fog"> Névoa</label>
+      <label><input type="checkbox" data-layer="weatherfx"> Nuvens e chuva</label>
+      <label><input type="checkbox" data-layer="daynight"> Dia / noite</label>
+      <label><input type="checkbox" data-layer="planes"> Aviões</label>
+      <label><input type="checkbox" data-layer="fires"> Incêndios</label>
+      <label><input type="checkbox" data-layer="quakes"> Sismos</label>
+      <label><input type="checkbox" data-layer="warnings"> Avisos IPMA</label>
+      <label><input type="checkbox" data-layer="weather"> Tempo nas cidades</label>
+    </div>
   </aside>
 
   <aside id="events" class="panel">
-    <h2>Notícias do reino</h2>
+    <h2>Notícias do reino <span class="count"></span></h2>
     <ol id="eventlist"><li class="muted">A recolher dados…</li></ol>
   </aside>
 
@@ -61,6 +77,13 @@
     <div id="citybody"></div>
   </aside>
 
+  <aside id="unit" class="panel" hidden>
+    <button class="close" aria-label="Fechar">×</button>
+    <div id="unitbody"></div>
+  </aside>
+
+  <canvas id="minimap" class="panel" title="Minimapa — clica para navegar"></canvas>
+  <div id="toasts"></div>
   <div id="status"></div>
 </main>
 

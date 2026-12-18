@@ -1,19 +1,4 @@
-// Fontes de dados em tempo real. Todos os pedidos são feitos pelo navegador.
-// Cada fonte é independente: se uma falhar (rede, CORS), as outras continuam.
-
-const URLS = {
-  weather: (lats, lons) =>
-    `https://api.open-meteo.com/v1/forecast?latitude=${lats}&longitude=${lons}` +
-    `&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m,precipitation&timezone=Europe%2FLisbon`,
-  air: (lats, lons) =>
-    `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lats}&longitude=${lons}` +
-    `&current=european_aqi,pm2_5,pm10,nitrogen_dioxide,ozone&timezone=Europe%2FLisbon`,
-  warnings: "https://api.ipma.pt/open-data/forecast/warnings/warnings_www.json",
-  quakesIPMA: (area) => `https://api.ipma.pt/open-data/observation/seismic/${area}.json`,
-  quakesUSGS:
-    "https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&minlatitude=30&maxlatitude=44&minlongitude=-33&maxlongitude=-5&minmagnitude=1",
-  fires: "https://api.fogos.pt/v2/incidents/active?all=1",
-};
+// Fontes de dados em tempo real (pedidos feitos pelo navegador). Cada fonte é independente.
 
 async function getJSON(url, ms = 15000) {
   const ctl = new AbortController();
@@ -36,6 +21,7 @@ export const WMO = {
   80: ["Aguaceiros", "🌦️"], 81: ["Aguaceiros", "🌧️"], 82: ["Aguaceiros fortes", "⛈️"], 85: ["Aguaceiros de neve", "🌨️"], 86: ["Aguaceiros de neve", "❄️"],
   95: ["Trovoada", "⛈️"], 96: ["Trovoada com granizo", "⛈️"], 99: ["Trovoada com granizo", "⛈️"],
 };
+export const wmo = (code) => WMO[code] || ["—", "❔"];
 
 export function aqiInfo(v) {
   if (v == null) return ["—", "#777"];
@@ -46,51 +32,129 @@ export function aqiInfo(v) {
   if (v <= 100) return ["Muito fraca", "#960032"];
   return ["Extremamente fraca", "#7d2181"];
 }
-
-const LEVEL_RANK = { green: 0, yellow: 1, orange: 2, red: 3 };
 export const LEVEL_PT = { yellow: "Amarelo", orange: "Laranja", red: "Vermelho" };
+const LEVEL_RANK = { green: 0, yellow: 1, orange: 2, red: 3 };
 
-export async function loadWeather(cities) {
-  const lats = cities.map((c) => c.lat).join(","), lons = cities.map((c) => c.lon).join(",");
-  const data = await getJSON(URLS.weather(lats, lons));
-  const arr = Array.isArray(data) ? data : [data];
-  return arr.map((d) => d.current);
+// ------------------------------------------------------------------ grelha meteorológica (Open-Meteo)
+export function weatherGridPoints() {
+  const pts = [];
+  for (let lat = 37.0; lat <= 42.01; lat += 0.5) for (let lon = -9.5; lon <= -6.49; lon += 0.5) pts.push([+lat.toFixed(2), +lon.toFixed(2)]);
+  pts.push([32.75, -17.1], [32.7, -16.85], [33.07, -16.33]); // Madeira, Porto Santo
+  pts.push([37.78, -25.5], [36.98, -25.1], [38.7, -27.2], [39.05, -28.0], [38.6, -28.1], [38.5, -28.6], [39.45, -31.15]); // Açores
+  return pts;
 }
 
-export async function loadAir(cities) {
-  const lats = cities.map((c) => c.lat).join(","), lons = cities.map((c) => c.lon).join(",");
-  const data = await getJSON(URLS.air(lats, lons));
+const CUR = "temperature_2m,relative_humidity_2m,weather_code,cloud_cover,precipitation,wind_speed_10m,wind_direction_10m,wind_gusts_10m,is_day";
+
+export async function loadWeatherGrid() {
+  const pts = weatherGridPoints();
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${pts.map((p) => p[0]).join(",")}&longitude=${pts.map((p) => p[1]).join(",")}&current=${CUR}&timezone=Europe%2FLisbon`;
+  const data = await getJSON(url, 20000);
   const arr = Array.isArray(data) ? data : [data];
-  return arr.map((d) => d.current);
+  return arr.map((d, i) => ({ lat: pts[i][0], lon: pts[i][1], elev: d.elevation ?? 0, cur: d.current }));
 }
 
-// Avisos IPMA: lista de {area, type, level, start, end, text}
+// Campo interpolado (IDW) com correção da temperatura pela altitude (-6,5 °C/km)
+export class WeatherField {
+  constructor(points) {
+    this.points = points.filter((p) => p.cur);
+    this.ready = this.points.length > 0;
+    this.cache = new Map();
+  }
+  near(lon, lat) {
+    const k = 0.5;
+    const out = [];
+    for (const p of this.points) {
+      const dx = (p.lon - lon) * Math.cos((lat * Math.PI) / 180), dy = p.lat - lat;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < 2.5) out.push([d2, p]);
+    }
+    if (!out.length) {
+      let best = null;
+      for (const p of this.points) {
+        const d2 = (p.lon - lon) ** 2 + (p.lat - lat) ** 2;
+        if (!best || d2 < best[0]) best = [d2, p];
+      }
+      if (best && best[0] < 4) out.push(best);
+    }
+    out.sort((a, b) => a[0] - b[0]);
+    return out.slice(0, 4).map(([d2, p]) => [1 / (d2 + k * 0.001), p]);
+  }
+  // amostra rápida com cache por quadrícula de 0,05°
+  sample(lon, lat) {
+    const key = Math.round(lon * 20) * 10000 + Math.round(lat * 20);
+    let v = this.cache.get(key);
+    if (v !== undefined) return v;
+    const nb = this.near(lon, lat);
+    if (!nb.length) { this.cache.set(key, null); return null; }
+    let ws = 0, cover = 0, precip = 0, u = 0, vv = 0, temp = 0, elev = 0, maxCode = 0;
+    for (const [w, p] of nb) {
+      const c = p.cur;
+      ws += w;
+      cover += w * (c.cloud_cover ?? 0);
+      precip += w * (c.precipitation ?? 0);
+      temp += w * c.temperature_2m;
+      elev += w * p.elev;
+      // vento: direção meteorológica (de onde sopra) -> deslocamento visual acelerado
+      const a = ((c.wind_direction_10m ?? 0) * Math.PI) / 180, s = (c.wind_speed_10m ?? 0) * 0.075;
+      u += w * -Math.sin(a) * s;
+      vv += w * Math.cos(a) * s;
+      maxCode = Math.max(maxCode, c.weather_code ?? 0);
+    }
+    const code = nb[0][1].cur.weather_code ?? 0;
+    v = {
+      cover: cover / ws, precip: precip / ws, u: u / ws, v: vv / ws, temp: temp / ws, elev: elev / ws, code,
+      fog: code === 45 || code === 48, snow: (code >= 71 && code <= 77) || code === 85 || code === 86, storm: maxCode >= 95,
+    };
+    if (v.precip < 0.05 && ((code >= 51 && code <= 67) || (code >= 80 && code <= 82))) v.precip = 0.3;
+    if (v.snow && v.precip < 0.05) v.precip = 0.3;
+    this.cache.set(key, v);
+    return v;
+  }
+  // tempo num ponto com altitude conhecida
+  at(lon, lat, h) {
+    const s = this.sample(lon, lat);
+    if (!s) return null;
+    const nb = this.near(lon, lat);
+    const c = nb[0][1].cur;
+    return {
+      temp: s.temp + 0.0065 * (s.elev - (h ?? s.elev)), code: s.code, cover: s.cover, precip: s.precip,
+      wind: c.wind_speed_10m, gust: c.wind_gusts_10m, dir: c.wind_direction_10m, hum: c.relative_humidity_2m, isDay: c.is_day,
+    };
+  }
+}
+
+export async function loadForecast(lat, lon) {
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max,sunrise,sunset&timezone=Europe%2FLisbon&forecast_days=4`;
+  return (await getJSON(url)).daily;
+}
+
+export async function loadAir(points) {
+  const url = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${points.map((p) => p.lat).join(",")}&longitude=${points.map((p) => p.lon).join(",")}&current=european_aqi,pm2_5,pm10,nitrogen_dioxide,ozone&timezone=Europe%2FLisbon`;
+  const data = await getJSON(url);
+  return (Array.isArray(data) ? data : [data]).map((d) => d.current);
+}
+
+// ------------------------------------------------------------------ IPMA, fogos.pt
 export async function loadWarnings() {
-  const data = await getJSON(URLS.warnings);
+  const data = await getJSON("https://api.ipma.pt/open-data/forecast/warnings/warnings_www.json");
   const now = Date.now();
   return data
     .filter((w) => w.awarenessLevelID && w.awarenessLevelID !== "green")
-    .map((w) => ({
-      area: w.idAreaAviso,
-      type: w.awarenessTypeName,
-      level: w.awarenessLevelID,
-      start: Date.parse(w.startTime),
-      end: Date.parse(w.endTime),
-      text: w.text || "",
-    }))
+    .map((w) => ({ area: w.idAreaAviso, type: w.awarenessTypeName, level: w.awarenessLevelID, start: Date.parse(w.startTime), end: Date.parse(w.endTime), text: w.text || "" }))
     .filter((w) => !(w.end < now));
 }
 
-export function warningsByIso(warnings, cities) {
-  // mapear códigos de área IPMA -> distrito ISO através da lista de cidades
-  const areaToIso = {};
-  for (const c of cities) for (const a of c.warn) areaToIso[a] = c.iso;
-  // Açores (grupo ocidental não tem cidade na lista)
-  areaToIso.AOC = "PT-20";
+const AREA_ISO = {
+  AVR: "PT-01", BJA: "PT-02", BRG: "PT-03", BGC: "PT-04", CBO: "PT-05", CBR: "PT-06", EVR: "PT-07", FAR: "PT-08", GDA: "PT-09",
+  LRA: "PT-10", LSB: "PT-11", PTG: "PT-12", PTO: "PT-13", STM: "PT-14", STB: "PT-15", VCT: "PT-16", VRL: "PT-17", VIS: "PT-18",
+  AOC: "PT-20", ACE: "PT-20", AOR: "PT-20", MCN: "PT-30", MCS: "PT-30", MRM: "PT-30", MPS: "PT-30", MPS2: "PT-30",
+};
+export function warningsByIso(warnings) {
   const now = Date.now();
   const out = {};
   for (const w of warnings) {
-    const iso = areaToIso[w.area];
+    const iso = AREA_ISO[w.area];
     if (!iso) continue;
     const active = w.start <= now;
     const e = (out[iso] ||= { level: null, list: [] });
@@ -100,86 +164,108 @@ export function warningsByIso(warnings, cities) {
   return out;
 }
 
-// Sismos: IPMA (continente+Madeira = 7, Açores = 3) com recurso ao USGS.
 export async function loadQuakes() {
   const since = Date.now() - 48 * 3.6e6;
   try {
-    const parts = await Promise.all([7, 3].map((a) => getJSON(URLS.quakesIPMA(a))));
+    const parts = await Promise.all([7, 3].map((a) => getJSON(`https://api.ipma.pt/open-data/observation/seismic/${a}.json`)));
     const list = [];
-    for (const p of parts) {
-      for (const q of p.data || []) {
-        const time = Date.parse(q.time);
-        const mag = parseFloat(q.magnitud);
-        if (!(time >= since) || !isFinite(mag)) continue;
-        list.push({ time, mag, lat: +q.lat, lon: +q.lon, depth: +q.depth, place: q.obsRegion || q.local || "", sensed: q.sensed, src: "IPMA" });
-      }
+    for (const p of parts) for (const q of p.data || []) {
+      const time = Date.parse(q.time), mag = parseFloat(q.magnitud);
+      if (!(time >= since) || !isFinite(mag)) continue;
+      list.push({ time, mag, lat: +q.lat, lon: +q.lon, depth: +q.depth, place: q.obsRegion || q.local || "", sensed: q.sensed });
     }
     return { list, src: "IPMA" };
   } catch (e) {
-    const d = await getJSON(URLS.quakesUSGS + "&starttime=" + new Date(since).toISOString());
+    const d = await getJSON("https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&minlatitude=30&maxlatitude=44&minlongitude=-33&maxlongitude=-5&minmagnitude=1&starttime=" + new Date(since).toISOString());
     return {
       src: "USGS",
-      list: d.features.map((f) => ({
-        time: f.properties.time, mag: f.properties.mag, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1],
-        depth: f.geometry.coordinates[2], place: f.properties.place, src: "USGS",
-      })),
+      list: d.features.map((f) => ({ time: f.properties.time, mag: f.properties.mag, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], depth: f.geometry.coordinates[2], place: f.properties.place })),
     };
   }
 }
 
-// Incêndios e ocorrências ativas (fogos.pt, dados ANEPC)
 export async function loadFires() {
-  const d = await getJSON(URLS.fires);
-  const list = (d.data || d || []).map((i) => ({
-    id: i.id,
-    lat: +i.lat, lon: +i.lng,
-    district: i.district, concelho: i.concelho, freguesia: i.freguesia, localidade: i.localidade || i.detailLocation,
-    nature: i.natureza || "", status: i.status || "",
-    man: +i.man || 0, terrain: +i.terrain || 0, aerial: +i.aerial || 0,
-    important: !!i.important, start: i.dateTime ? i.dateTime.sec * 1000 : Date.parse(i.date || "") || null,
-  }));
-  // o fogos.pt lista incêndios (rurais, agrícolas, urbanos…); manter só os que têm coordenadas
-  return list.filter((f) => isFinite(f.lat) && isFinite(f.lon) && f.lat !== 0);
+  const d = await getJSON("https://api.fogos.pt/v2/incidents/active?all=1");
+  return (d.data || d || [])
+    .map((i) => ({
+      id: String(i.id), lat: +i.lat, lon: +i.lng, district: i.district, concelho: i.concelho, freguesia: i.freguesia,
+      nature: i.natureza || "", status: i.status || "", man: +i.man || 0, terrain: +i.terrain || 0, aerial: +i.aerial || 0, important: !!i.important,
+    }))
+    .filter((f) => isFinite(f.lat) && isFinite(f.lon) && f.lat !== 0);
 }
 
-// ------------------------------------------------------------------ modo demonstração
-// Ativado com ?demo=1. Dados sintéticos, claramente assinalados no ecrã.
-export function demoData(cities) {
-  const rnd = mulberry(42);
-  const weather = cities.map((c) => ({
-    temperature_2m: Math.round((8 + rnd() * 10 - (c.lat - 37) * 0.8) * 10) / 10,
-    relative_humidity_2m: Math.round(55 + rnd() * 40),
-    weather_code: [0, 1, 2, 3, 61, 80, 45][Math.floor(rnd() * 7)],
-    wind_speed_10m: Math.round(rnd() * 35),
-    wind_direction_10m: Math.round(rnd() * 360),
-    precipitation: 0,
-  }));
-  const air = cities.map(() => ({ european_aqi: Math.round(10 + rnd() * 55), pm2_5: Math.round(rnd() * 20), pm10: Math.round(rnd() * 30), nitrogen_dioxide: Math.round(rnd() * 40), ozone: Math.round(40 + rnd() * 50) }));
+// ------------------------------------------------------------------ aviões (ADS-B, fontes comunitárias abertas)
+const PLANE_AREAS = [[39.6, -8.0, 250], [32.75, -16.9, 90], [38.4, -27.8, 200]];
+const PLANE_SOURCES = [
+  (lat, lon, nm) => `https://api.adsb.lol/v2/lat/${lat}/lon/${lon}/dist/${nm}`,
+  (lat, lon, nm) => `https://api.airplanes.live/v2/point/${lat}/${lon}/${nm}`,
+];
+let planeSource = 0;
+export async function loadPlanes() {
+  let lastErr;
+  for (let k = 0; k < PLANE_SOURCES.length; k++) {
+    const src = (planeSource + k) % PLANE_SOURCES.length;
+    try {
+      const res = await Promise.all(PLANE_AREAS.map(([la, lo, nm]) => getJSON(PLANE_SOURCES[src](la, lo, nm), 12000)));
+      planeSource = src;
+      const seen = new Map();
+      for (const r of res) for (const a of r.ac || r.aircraft || []) {
+        if (a.lat == null || a.lon == null) continue;
+        seen.set(a.hex, {
+          hex: a.hex, flight: (a.flight || "").trim(), reg: a.r, type: a.t, lat: a.lat, lon: a.lon,
+          alt: a.alt_baro === "ground" ? 0 : a.alt_baro != null ? a.alt_baro * 0.3048 : a.alt_geom != null ? a.alt_geom * 0.3048 : null,
+          gs: a.gs ?? 0, track: a.track ?? a.true_heading ?? 0, vr: a.baro_rate != null ? a.baro_rate * 0.3048 : 0, squawk: a.squawk,
+          seenPos: a.seen_pos ?? 0,
+        });
+      }
+      return { list: [...seen.values()], src: src === 0 ? "adsb.lol" : "airplanes.live" };
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr;
+}
+
+// ------------------------------------------------------------------ modo demonstração (?demo=1)
+export function demoData() {
   const now = Date.now();
+  const pts = weatherGridPoints();
+  let a = 7;
+  const rnd = () => ((a = (a * 16807) % 2147483647) / 2147483647);
+  const grid = pts.map(([lat, lon]) => {
+    const north = lat > 40.5, rainy = north && lon < -7.6;
+    return {
+      lat, lon, elev: 200,
+      cur: {
+        temperature_2m: Math.round((15 - (lat - 37) * 1.2 + rnd() * 3) * 10) / 10, relative_humidity_2m: 60 + Math.round(rnd() * 30),
+        weather_code: rainy ? (rnd() < 0.3 ? 95 : 63) : north ? 3 : lat < 38 ? 0 : 2, cloud_cover: rainy ? 95 : north ? 75 : lat < 38 ? 5 : 35,
+        precipitation: rainy ? 1.5 : 0, wind_speed_10m: 15 + rnd() * 20, wind_direction_10m: 290, wind_gusts_10m: 40, is_day: 1,
+      },
+    };
+  });
   const warnings = [
-    { area: "VCT", type: "Precipitação", level: "yellow", start: now - 3.6e6, end: now + 6 * 3.6e6, text: "Períodos de chuva por vezes forte." },
-    { area: "BRG", type: "Agitação Marítima", level: "orange", start: now - 3.6e6, end: now + 12 * 3.6e6, text: "Ondas de noroeste com 5 a 6 metros." },
-    { area: "GDA", type: "Neve", level: "yellow", start: now - 3.6e6, end: now + 9 * 3.6e6, text: "Queda de neve acima de 1200 metros." },
-    { area: "AOR", type: "Vento", level: "red", start: now - 3.6e6, end: now + 5 * 3.6e6, text: "Vento forte com rajadas até 120 km/h." },
+    { area: "VCT", type: "Precipitação", level: "orange", start: now - 3.6e6, end: now + 6 * 3.6e6, text: "Chuva por vezes forte." },
+    { area: "BRG", type: "Trovoada", level: "yellow", start: now - 3.6e6, end: now + 12 * 3.6e6, text: "Trovoada acompanhada de aguaceiros fortes." },
+    { area: "GDA", type: "Neve", level: "yellow", start: now - 3.6e6, end: now + 9 * 3.6e6, text: "Queda de neve acima de 1200 m." },
+    { area: "AOR", type: "Vento", level: "red", start: now - 3.6e6, end: now + 5 * 3.6e6, text: "Rajadas até 120 km/h." },
   ];
   const quakes = [
     { time: now - 2 * 3.6e6, mag: 3.1, lat: 37.2, lon: -9.9, depth: 14, place: "SW Sagres" },
     { time: now - 20 * 3.6e6, mag: 2.2, lat: 38.7, lon: -28.1, depth: 8, place: "Pico (Açores)" },
-    { time: now - 30 * 3.6e6, mag: 1.6, lat: 39.4, lon: -8.6, depth: 11, place: "Santarém" },
   ];
   const fires = [
     { id: "d1", lat: 40.9, lon: -8.2, concelho: "Oliveira de Azeméis", district: "Aveiro", nature: "Incêndio em Mato", status: "Em Curso", man: 64, terrain: 18, aerial: 2 },
     { id: "d2", lat: 39.75, lon: -7.9, concelho: "Oleiros", district: "Castelo Branco", nature: "Incêndio em Povoamento Florestal", status: "Em Curso", man: 120, terrain: 34, aerial: 4, important: true },
     { id: "d3", lat: 37.3, lon: -8.5, concelho: "Monchique", district: "Faro", nature: "Incêndio Agrícola", status: "Em Resolução", man: 22, terrain: 6, aerial: 0 },
   ];
-  return { weather, air, warnings, quakes: { list: quakes, src: "demo" }, fires };
-}
-
-function mulberry(a) {
-  return () => {
-    a |= 0; a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+  const airports = [[38.774, -9.134], [41.248, -8.681], [37.017, -7.966], [32.697, -16.778], [37.741, -25.698]];
+  const planes = [];
+  for (let i = 0; i < 28; i++) {
+    const [la, lo] = airports[i % airports.length];
+    const track = rnd() * 360, d = 20 + rnd() * 220;
+    const lat = la + (Math.cos((track * Math.PI) / 180) * d) / 111, lon = lo + (Math.sin((track * Math.PI) / 180) * d) / 85;
+    planes.push({ hex: "demo" + i, flight: ["TAP", "RYR", "EZY", "SAT", "IBE", "VLG"][i % 6] + (100 + i * 37), type: ["A320", "B738", "A321", "A20N", "E195"][i % 5], reg: "CS-T" + String.fromCharCode(65 + (i % 26)) + "X", lat, lon, alt: 1500 + rnd() * 10000, gs: 250 + rnd() * 220, track, vr: i % 4 === 0 ? 400 : 0 });
+  }
+  const air = (n) => Array.from({ length: n }, () => ({ european_aqi: Math.round(10 + rnd() * 50), pm2_5: Math.round(rnd() * 20), pm10: Math.round(rnd() * 30), nitrogen_dioxide: Math.round(rnd() * 40), ozone: Math.round(40 + rnd() * 50) }));
+  return { grid, warnings, quakes: { list: quakes, src: "demo" }, fires, planes: { list: planes, src: "demo" }, air };
 }

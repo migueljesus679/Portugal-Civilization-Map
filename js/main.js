@@ -1,484 +1,546 @@
-import { Region, TERRAIN_PT, FEATURE_PT, haversineKm } from "./geo.js";
-import { Renderer, DISTRICT_COLORS, LEGEND, rgb } from "./render.js";
+import { Region, sunTimes } from "./geo.js";
+import { ChunkMap, prepareVectors } from "./chunks.js";
+import { Fx, outlineOf } from "./fx.js";
+import { LENSES } from "./lenses.js";
 import * as live from "./live.js";
+import { Banners, Minimap, bindSearch, concelhoHtml, fillConcelhoLive, planeHtml, tooltipHtml, eventsList, toast, esc } from "./ui.js";
 
-const REFRESH_MS = 5 * 60 * 1000;
+const $ = (s) => document.querySelector(s);
 const params = new URLSearchParams(location.search);
 const DEMO = params.has("demo");
 
-const DISTRICT_NAMES = { "PT-20": "Região Autónoma dos Açores", "PT-30": "Região Autónoma da Madeira" };
-
-const $ = (s) => document.querySelector(s);
-const state = {
-  regions: [],
-  cities: [],
-  layers: { borders: true, grid: true, weather: true, warnings: true, fires: true, quakes: true, air: true, fog: true },
-  live: { weather: null, air: null, warnings: null, warnByIso: null, quakes: null, fires: null, updated: null, errors: {} },
+const S = {
+  regions: [], districts: [], concelhos: [], wonders: [], resLabels: {},
+  layers: {
+    borders: true, grid: true, rivers: true, roads: true, rail: true, resources: true, banners: true,
+    weather: true, weatherfx: true, daynight: true, planes: true, fires: true, quakes: true, warnings: true, fog: true,
+  },
+  lens: LENSES[0],
+  live: { errors: {} },
+  weather: null,
+  planes: [],
+  lights: [],
+  hoverCell: null, selection: null, selectedPlane: null,
+  cam: { x: 0, y: 0, z: 1 },
+  now: () => new Date(),
 };
+window.ptmap = S; // útil para depuração na consola
+
+// ?hora=22:30 simula outra hora do dia (para ver a noite)
+if (params.get("hora")) {
+  const [hh, mm] = params.get("hora").split(":").map(Number);
+  S.now = () => { const d = new Date(); d.setHours(hh, mm || 0, 0, 0); return d; };
+}
+
+let map, fx, banners, minimap;
+let camDirty = true;
 
 async function boot() {
-  const [map, cities] = await Promise.all([
-    fetch("data/map.json").then((r) => r.json()),
-    fetch("data/cities.json").then((r) => r.json()),
-  ]);
-  const districts = map.districts.map((d) => ({ ...d, name: DISTRICT_NAMES[d.iso] || d.name }));
-  state.districts = districts;
-  state.regions = map.regions.map((r) => new Region(r, districts));
-  state.cities = cities.cities.map((c, i) => ({ ...c, idx: i, world: worldOf(c.lon, c.lat) }));
-  state.popSource = cities.source;
-  districtStats();
+  status("A carregar o mapa…");
+  const [mapData, conc, vec] = await Promise.all(["data/map.json", "data/concelhos.json", "data/vectors.json"].map((u) => fetch(u).then((r) => r.json())));
+  S.districts = mapData.districts;
+  S.concelhos = conc.concelhos;
+  S.popSource = conc.source;
+  S.resLabels = mapData.labels;
+  S.regions = mapData.regions.map((r) => new Region(r, mapData.legend, S.districts, S.concelhos));
+  const pv = prepareVectors(vec, S.regions);
+  S.vectors = pv.vectors;
+  S.riverLabels = pv.riverLabels;
+  enrich(mapData);
 
-  window.ptmap = state; // útil para depuração na consola
-  const renderer = new Renderer($("#map"), $("#fx"), state);
-  state.renderer = renderer;
-  renderer.resize();
+  map = new ChunkMap($("#map"), S);
+  fx = new Fx($("#fx"), S);
+  banners = new Banners(S, openConcelho);
+  resize();
   fitView();
-  buildBanners();
-  buildLegend();
+  minimap = new Minimap($("#minimap"), S, (x, y) => { S.cam.x = x; S.cam.y = y; camDirty = true; });
+  buildLensBar();
   bindUI();
-  redraw();
+  bindSearch(S, (it) => {
+    if (it.c) openConcelho(it.c);
+    else if (it.w) flyTo(it.w.world, 8);
+  });
   requestAnimationFrame(loop);
-  refresh();
-  setInterval(refresh, REFRESH_MS);
+  refreshAll();
+  setInterval(() => !document.hidden && refreshEvents(), 5 * 60e3);
+  setInterval(() => !document.hidden && refreshWeather(), 15 * 60e3);
+  setInterval(() => !document.hidden && S.layers.planes && refreshPlanes(), 15e3);
   setInterval(updateClock, 1000);
   updateClock();
 }
 
-function worldOf(lon, lat) {
-  for (const r of state.regions) if (r.containsLonLat(lon, lat)) return r.lonLatToWorld(lon, lat);
-  return null;
-}
-function cellAtLonLat(lon, lat) {
-  for (const r of state.regions) if (r.containsLonLat(lon, lat)) { const w = r.lonLatToWorld(lon, lat); return r.worldToCell(...w); }
-  return null;
-}
+function regionAt(lon, lat) { return S.regions.find((r) => r.containsLonLat(lon, lat)); }
+function worldOf(lon, lat) { const r = regionAt(lon, lat); return r ? r.lonLatToWorld(lon, lat) : null; }
+function cellAt(lon, lat) { const r = regionAt(lon, lat); return r ? r.worldToCell(...r.lonLatToWorld(lon, lat)) : null; }
 
-// Estatísticas de terreno por distrito (a partir da grelha)
-function districtStats() {
-  const S = {};
-  for (const reg of state.regions) for (const c of reg.list) {
-    if (!c.district || c.foreign || c.terrain === "ocean" || c.terrain === "coast") continue;
-    const s = (S[c.district.iso] ||= { n: 0, forest: 0, crop: 0, urban: 0, mountain: 0, maxH: 0 });
-    s.n++;
-    if (c.feature === "forest") s.forest++;
-    if (c.feature === "crop") s.crop++;
-    if (c.feature === "urban") s.urban++;
-    if (c.terrain === "mountain") s.mountain++;
-    s.maxH = Math.max(s.maxH, c.h);
+function enrich(mapData) {
+  const byPop = [...S.concelhos].sort((a, b) => b.pop - a.pop);
+  byPop.forEach((c, i) => (c.rank = i));
+  for (const c of S.concelhos) {
+    c.district = S.districts[c.d];
+    c.isCapital = c.tags.some((t) => t.startsWith("Capital"));
+    c.cells = [];
   }
-  state.dstats = S;
+  for (const reg of S.regions) for (const cell of reg.list) if (cell.concelho && cell.territory) cell.concelho.cells.push(cell);
+  for (const c of S.concelhos) {
+    let cell = cellAt(c.lon, c.lat);
+    if (!cell || cell.concelho !== c || cell.water) {
+      // sede junto à água: usar a célula do concelho mais próxima
+      let best = null;
+      const w = worldOf(c.lon, c.lat);
+      for (const k of c.cells) { const d = Math.hypot(k.wx - w[0], k.wy - w[1]); if (!best || d < best[0]) best = [d, k]; }
+      cell = best ? best[1] : cell;
+    }
+    c.cell = cell;
+    c.world = cell ? [cell.wx, cell.wy] : worldOf(c.lon, c.lat);
+  }
+  S.concelhosByPriority = [...S.concelhos].sort((a, b) => (b.isCapital - a.isCapital) || b.pop - a.pop);
+  S.wonders = mapData.wonders.map((w) => {
+    const cell = cellAt(w.lon, w.lat);
+    return { ...w, world: worldOf(w.lon, w.lat), conc: cell?.concelho || null };
+  });
+  // luzes noturnas: zonas urbanas e sedes
+  for (const reg of S.regions) for (const cell of reg.list) {
+    if (cell.foreign || cell.water) continue;
+    if (cell.feature === "urban" || cell.urban >= 3) S.lights.push({ reg, wx: cell.wx, wy: cell.wy, k: Math.min(1, 0.25 + cell.urban / 9) });
+  }
+  for (const c of S.concelhos) if (c.cell) S.lights.push({ reg: c.cell.region, wx: c.world[0], wy: c.world[1], k: Math.min(1, Math.max(0.2, Math.log10(c.pop) / 6)) * 0.8 });
 }
 
 // ------------------------------------------------------------------ câmara
-function fitView() {
-  const R = state.renderer;
-  const b = { x0: -530, y0: -10, x1: 370, y1: 630 };
-  // área livre: à direita fica o painel de notícias
-  const padR = R.w > 1100 ? 330 : 0, availW = R.w - padR - 20;
-  R.cam.z = Math.min(availW / (b.x1 - b.x0), (R.h - 20) / (b.y1 - b.y0));
-  R.cam.x = (b.x0 + b.x1) / 2 + padR / 2 / R.cam.z;
-  R.cam.y = (b.y0 + b.y1) / 2;
-  if (R.w < 700) { // telemóvel: centrar no continente
-    R.cam.z = Math.min(R.w / 380, R.h / 640);
-    R.cam.x = 180; R.cam.y = 315;
-  }
+function resize() {
+  map.resize();
+  fx.resize(map.w, map.h);
+  camDirty = true;
 }
 
-let needsDraw = true;
-function redraw() { needsDraw = true; }
+function fitView() {
+  const b = { x0: -560, y0: -20, x1: 380, y1: 640 };
+  const padL = map.w > 1100 ? 70 : 0, padR = map.w > 1100 ? 250 : 0;
+  const availW = map.w - padL - padR - 20;
+  S.cam.z = Math.min(availW / (b.x1 - b.x0), (map.h - 20) / (b.y1 - b.y0));
+  S.cam.x = (b.x0 + b.x1) / 2 + (padR - padL) / 2 / S.cam.z;
+  S.cam.y = (b.y0 + b.y1) / 2;
+  if (map.w < 700) { S.cam.z = Math.min(map.w / 390, map.h / 640); S.cam.x = 185; S.cam.y = 315; }
+  camDirty = true;
+}
 
+function zoomAt(sx, sy, k) {
+  const cam = S.cam;
+  const wx = (sx - map.w / 2) / cam.z + cam.x, wy = (sy - map.h / 2) / cam.z + cam.y;
+  cam.z = Math.max(0.45, Math.min(60, cam.z * k));
+  cam.x = wx - (sx - map.w / 2) / cam.z;
+  cam.y = wy - (sy - map.h / 2) / cam.z;
+  camDirty = true;
+}
+
+let flight = null;
+function flyTo(world, z) {
+  if (!world) return;
+  const from = { ...S.cam }, to = { x: world[0], y: world[1], z: z || Math.max(S.cam.z, 4) };
+  flight = { from, to, t0: performance.now(), dur: 900 };
+}
+
+let vel = null;
 function loop(t) {
-  const R = state.renderer;
-  if (needsDraw) {
-    R.draw();
-    positionBanners();
-    needsDraw = false;
+  const cam = S.cam;
+  if (flight) {
+    const p = Math.min(1, (t - flight.t0) / flight.dur), e = p < 0.5 ? 4 * p ** 3 : 1 - (-2 * p + 2) ** 3 / 2;
+    cam.x = flight.from.x + (flight.to.x - flight.from.x) * e;
+    cam.y = flight.from.y + (flight.to.y - flight.from.y) * e;
+    cam.z = flight.from.z * Math.pow(flight.to.z / flight.from.z, e);
+    camDirty = true;
+    if (p >= 1) flight = null;
+  } else if (vel && (Math.abs(vel.x) + Math.abs(vel.y) > 0.02)) {
+    cam.x -= vel.x / cam.z; cam.y -= vel.y / cam.z;
+    vel.x *= 0.9; vel.y *= 0.9;
+    camDirty = true;
   }
-  R.drawFx(t);
+  const fp = S.selectedPlane;
+  if (fp?.follow && fp.last) { cam.x += (fp.last.wx - cam.x) * 0.08; cam.y += (fp.last.wy - cam.y) * 0.08; camDirty = true; }
+
+  if (camDirty || map.pending) {
+    const more = map.draw(cam);
+    if (camDirty) banners.layout(cam, map.w, map.h);
+    camDirty = false;
+    if (more) map.pending = 1;
+  }
+  fx.draw(cam, t);
+  if (minimap && (t | 0) % 2 === 0) minimap.draw(cam, map.w, map.h);
   requestAnimationFrame(loop);
 }
 
-function bindUI() {
-  const canvas = $("#map");
-  const R = state.renderer;
-  window.addEventListener("resize", () => { R.resize(); redraw(); });
+// ------------------------------------------------------------------ interação
+function cellAtScreen(sx, sy) {
+  const wx = (sx - map.w / 2) / S.cam.z + S.cam.x, wy = (sy - map.h / 2) / S.cam.z + S.cam.y;
+  for (const reg of S.regions) if (reg.containsWorld(wx, wy)) { const c = reg.worldToCell(wx, wy); if (c) return c; }
+  return null;
+}
+function planeAtScreen(sx, sy) {
+  let best = null;
+  for (const p of S.planes) {
+    if (!p.screen) continue;
+    const d = Math.hypot(p.screen[0] - sx, p.screen[1] - sy);
+    if (d < 14 && (!best || d < best[0])) best = [d, p];
+  }
+  return best?.[1];
+}
 
-  canvas.addEventListener("wheel", (e) => {
+function bindUI() {
+  const canvas = $("#fx").parentElement.querySelector("#map");
+  const stage = $("#stage");
+  const tip = $("#tooltip");
+  window.addEventListener("resize", () => { resize(); });
+
+  stage.addEventListener("wheel", (e) => {
+    if (e.target.closest(".panel, .banner")) return;
     e.preventDefault();
-    zoomAt(e.offsetX, e.offsetY, Math.exp(-e.deltaY * 0.0015));
+    const r = stage.getBoundingClientRect();
+    zoomAt(e.clientX - r.left, e.clientY - r.top, Math.exp(-e.deltaY * 0.0016));
+    flight = null;
   }, { passive: false });
 
   const pointers = new Map();
-  let drag = null, pinch = null, moved = false;
+  let drag = null, pinch = null, moved = false, lastMove = null;
   canvas.addEventListener("pointerdown", (e) => {
     canvas.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, [e.offsetX, e.offsetY]);
-    moved = false;
-    if (pointers.size === 1) drag = { x: e.offsetX, y: e.offsetY, cx: R.cam.x, cy: R.cam.y };
+    moved = false; flight = null; vel = null;
+    if (pointers.size === 1) drag = { x: e.offsetX, y: e.offsetY, cx: S.cam.x, cy: S.cam.y };
     if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
-      pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), z: R.cam.z };
+      pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), z: S.cam.z };
       drag = null;
     }
+    lastMove = { x: e.offsetX, y: e.offsetY, t: performance.now() };
     canvas.classList.add("dragging");
   });
   canvas.addEventListener("pointermove", (e) => {
     if (pointers.has(e.pointerId)) pointers.set(e.pointerId, [e.offsetX, e.offsetY]);
     if (pinch && pointers.size === 2) {
       const [a, b] = [...pointers.values()];
-      const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
-      zoomAt((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (pinch.z * d) / pinch.d / R.cam.z);
+      zoomAt((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (pinch.z * Math.hypot(a[0] - b[0], a[1] - b[1])) / pinch.d / S.cam.z);
       moved = true;
       return;
     }
     if (drag) {
       const dx = e.offsetX - drag.x, dy = e.offsetY - drag.y;
-      if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
-      R.cam.x = drag.cx - dx / R.cam.z;
-      R.cam.y = drag.cy - dy / R.cam.z;
-      hideTooltip();
-      redraw();
-    } else hover(e);
+      if (Math.abs(dx) + Math.abs(dy) > 4) moved = true;
+      S.cam.x = drag.cx - dx / S.cam.z;
+      S.cam.y = drag.cy - dy / S.cam.z;
+      const now = performance.now();
+      if (lastMove) vel = { x: ((e.offsetX - lastMove.x) * 16) / Math.max(8, now - lastMove.t), y: ((e.offsetY - lastMove.y) * 16) / Math.max(8, now - lastMove.t) };
+      lastMove = { x: e.offsetX, y: e.offsetY, t: now };
+      camDirty = true;
+      tip.hidden = true;
+      if (S.selectedPlane) S.selectedPlane.follow = false;
+      return;
+    }
+    // hover
+    const p = planeAtScreen(e.offsetX, e.offsetY);
+    if (p) {
+      S.hoverCell = null;
+      tip.innerHTML = `<b>✈️ ${esc(p.flight || p.hex)}</b><br>${p.alt == null ? "" : Math.round(p.alt).toLocaleString("pt-PT") + " m · "}${Math.round((p.gs || 0) * 1.852)} km/h<br><span class="dim">${esc(p.type || "")} ${esc(p.reg || "")}</span>`;
+      placeTip(e);
+      canvas.style.cursor = "pointer";
+      return;
+    }
+    canvas.style.cursor = "";
+    const c = cellAtScreen(e.offsetX, e.offsetY);
+    S.hoverCell = c;
+    if (!c) { tip.hidden = true; return; }
+    tip.innerHTML = tooltipHtml(S, c);
+    placeTip(e);
   });
+  const placeTip = (e) => {
+    tip.hidden = false;
+    tip.style.left = Math.min(e.offsetX + 16, map.w - 280) + "px";
+    tip.style.top = Math.min(e.offsetY + 16, map.h - tip.offsetHeight - 10) + "px";
+  };
   const end = (e) => {
     pointers.delete(e.pointerId);
     if (pointers.size < 2) pinch = null;
     if (!pointers.size) {
       canvas.classList.remove("dragging");
-      if (drag && !moved) clickMap(e);
+      if (drag && !moved) { vel = null; clickMap(e); }
+      else if (vel && performance.now() - (lastMove?.t || 0) > 80) vel = null;
       drag = null;
     }
   };
   canvas.addEventListener("pointerup", end);
   canvas.addEventListener("pointercancel", end);
-  canvas.addEventListener("pointerleave", hideTooltip);
+  canvas.addEventListener("pointerleave", () => { tip.hidden = true; S.hoverCell = null; });
 
-  document.querySelectorAll("#layers input").forEach((inp) => {
+  // camadas
+  document.querySelectorAll("#layers input[data-layer]").forEach((inp) => {
+    inp.checked = !!S.layers[inp.dataset.layer];
     inp.addEventListener("change", () => {
-      state.layers[inp.dataset.layer] = inp.checked;
-      updateBanners();
-      redraw();
+      const k = inp.dataset.layer;
+      S.layers[k] = inp.checked;
+      if (["borders", "grid", "rivers", "roads", "rail", "resources", "warnings", "fog"].includes(k)) map.invalidate();
+      if (k === "planes" && inp.checked) refreshPlanes();
+      banners.updateLive();
+      camDirty = true;
     });
   });
-  $("#refresh").addEventListener("click", refresh);
-  const layersPanel = $("#layers");
-  if (window.innerWidth < 700) layersPanel.classList.add("collapsed");
-  layersPanel.querySelector("h2").addEventListener("click", () => layersPanel.classList.toggle("collapsed"));
-  $("#city .close").addEventListener("click", () => { $("#city").hidden = true; });
+  for (const id of ["layers", "events"]) {
+    const p = $("#" + id);
+    p.querySelector("h2").addEventListener("click", () => p.classList.toggle("collapsed"));
+    if (map.w < 900) p.classList.add("collapsed");
+  }
+  $("#refresh").addEventListener("click", refreshAll);
+  $("#city .close").addEventListener("click", closeConcelho);
+  $("#unit .close").addEventListener("click", () => { $("#unit").hidden = true; if (S.selectedPlane) S.selectedPlane.follow = false; S.selectedPlane = null; });
   window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") $("#city").hidden = true;
-    if (e.key === "+" || e.key === "=") zoomAt(R.w / 2, R.h / 2, 1.25);
-    if (e.key === "-") zoomAt(R.w / 2, R.h / 2, 0.8);
-    if (e.key === "0") { fitView(); redraw(); }
+    if (e.target.tagName === "INPUT") return;
+    if (e.key === "Escape") { closeConcelho(); $("#unit").hidden = true; S.selectedPlane = null; }
+    if (e.key === "+" || e.key === "=") zoomAt(map.w / 2, map.h / 2, 1.3);
+    if (e.key === "-") zoomAt(map.w / 2, map.h / 2, 0.77);
+    if (e.key === "0") fitView();
+    if (e.key === "/") { e.preventDefault(); $("#search").focus(); }
+    const pan = 80 / S.cam.z;
+    if (e.key === "ArrowLeft") { S.cam.x -= pan; camDirty = true; }
+    if (e.key === "ArrowRight") { S.cam.x += pan; camDirty = true; }
+    if (e.key === "ArrowUp") { S.cam.y -= pan; camDirty = true; }
+    if (e.key === "ArrowDown") { S.cam.y += pan; camDirty = true; }
+    const n = parseInt(e.key, 10);
+    if (n >= 1 && n <= LENSES.length) setLens(LENSES[n - 1]);
   });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - (S.live.updated || 0) > 5 * 60e3) refreshAll(); });
 }
-
-function zoomAt(sx, sy, k) {
-  const R = state.renderer;
-  const [wx, wy] = R.toWorld(sx, sy);
-  R.cam.z = Math.max(0.5, Math.min(40, R.cam.z * k));
-  R.cam.x = wx - (sx - R.w / 2) / R.cam.z;
-  R.cam.y = wy - (sy - R.h / 2) / R.cam.z;
-  redraw();
-}
-
-function flyTo(world, z) {
-  const R = state.renderer;
-  const from = { ...R.cam }, to = { x: world[0], y: world[1], z: z || Math.max(R.cam.z, 3) };
-  const t0 = performance.now();
-  const step = (t) => {
-    const p = Math.min(1, (t - t0) / 700), e = p < 0.5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2;
-    R.cam.x = from.x + (to.x - from.x) * e;
-    R.cam.y = from.y + (to.y - from.y) * e;
-    R.cam.z = from.z * Math.pow(to.z / from.z, e);
-    redraw();
-    if (p < 1) requestAnimationFrame(step);
-  };
-  requestAnimationFrame(step);
-}
-
-function cellAtScreen(sx, sy) {
-  const R = state.renderer;
-  const [wx, wy] = R.toWorld(sx, sy);
-  for (const reg of state.regions) {
-    const b = reg.bounds;
-    if (wx < b.x0 - 5 || wx > b.x1 + 5 || wy < b.y0 - 5 || wy > b.y1 + 5) continue;
-    const c = reg.worldToCell(wx, wy);
-    if (c) return c;
-  }
-  return null;
-}
-
-// ------------------------------------------------------------------ tooltip e clique
-function hover(e) {
-  const c = cellAtScreen(e.offsetX, e.offsetY);
-  const tip = $("#tooltip");
-  if (!c) return hideTooltip();
-  const lines = [];
-  if (c.terrain === "ocean" || c.terrain === "coast") lines.push(`<b>${TERRAIN_PT[c.terrain]}</b>`);
-  else if (c.terrain === "lake") lines.push(`<b>${TERRAIN_PT.lake}</b>`);
-  else {
-    lines.push(`<b>${TERRAIN_PT[c.terrain]}</b> · ${FEATURE_PT[c.feature] || ""}`);
-    lines.push(`Altitude média: ${c.h} m`);
-  }
-  if (c.foreign) lines.push("<i>Espanha (fora do mapa)</i>");
-  else if (c.district && c.terrain !== "ocean") lines.push(`${c.district.name}`);
-  const w = c.district && state.live.warnByIso?.[c.district.iso];
-  if (w?.level && !c.foreign) lines.push(`⚠️ Aviso ${live.LEVEL_PT[w.level]}`);
-  tip.innerHTML = lines.join("<br>");
-  tip.hidden = false;
-  const x = Math.min(e.offsetX + 14, state.renderer.w - 270);
-  tip.style.left = x + "px";
-  tip.style.top = e.offsetY + 14 + "px";
-}
-function hideTooltip() { $("#tooltip").hidden = true; }
 
 function clickMap(e) {
+  const p = planeAtScreen(e.offsetX, e.offsetY);
+  if (p) return selectPlane(p);
   const c = cellAtScreen(e.offsetX, e.offsetY);
-  if (!c || !c.district || c.foreign) return;
-  // cidade mais próxima do mesmo distrito
-  const [wx, wy] = [c.wx, c.wy];
-  let best = null;
-  for (const city of state.cities) {
-    if (city.iso !== c.district.iso || !city.world) continue;
-    const d = Math.hypot(city.world[0] - wx, city.world[1] - wy);
-    if (!best || d < best[0]) best = [d, city];
-  }
-  if (best) openCity(best[1]);
+  if (c && c.concelho && c.territory) openConcelho(c.concelho, false);
+  else closeConcelho();
 }
 
-// ------------------------------------------------------------------ cidades
-function cityLevel(pop) { return Math.max(1, Math.round(Math.sqrt(pop / 1000))); }
-
-function buildBanners() {
-  const box = $("#labels");
-  box.innerHTML = "";
-  for (const c of state.cities) {
-    const el = document.createElement("div");
-    el.className = "banner" + (c.capital ? " capital" : "");
-    el.style.setProperty("--dc", DISTRICT_COLORS[c.iso]);
-    el.innerHTML = `<div class="size" title="Tamanho (√ população/1000)">${cityLevel(c.pop)}</div>` +
-      `<div class="name"><span class="aqi" hidden></span><span class="nm">${c.name}</span><span class="wx"></span><span class="badge"></span></div>`;
-    el.addEventListener("click", () => openCity(c));
-    box.appendChild(el);
-    c.el = el;
-  }
-}
-
-function positionBanners() {
-  const R = state.renderer;
-  const small = R.cam.z < 1.6;
-  // cidades maiores primeiro; as que colidem ficam recolhidas (só o número)
-  const order = [...state.cities].sort((a, b) => (b.capital - a.capital) || b.pop - a.pop);
-  const placed = [];
-  for (const c of order) {
-    if (!c.world) continue;
-    const [x, y] = R.toScreen(...c.world);
-    const out = x < -150 || y < -40 || x > R.w + 150 || y > R.h + 60;
-    c.el.style.display = out ? "none" : "";
-    if (out) continue;
-    c.el.style.left = x + "px";
-    c.el.style.top = y - R.cam.z * 3 - 6 + "px";
-    c.el.classList.toggle("small", small);
-    c.el.classList.remove("collapsed");
-    let r = c.el.getBoundingClientRect();
-    if (placed.some((p) => !(r.right < p.left || r.left > p.right || r.bottom < p.top || r.top > p.bottom))) {
-      c.el.classList.add("collapsed");
-      r = c.el.getBoundingClientRect();
-    }
-    placed.push(r);
-  }
-}
-
-function updateBanners() {
-  const L = state.layers, lv = state.live;
-  for (const c of state.cities) {
-    const wx = lv.weather?.[c.idx];
-    const aq = lv.air?.[c.idx];
-    const wxEl = c.el.querySelector(".wx"), aqEl = c.el.querySelector(".aqi"), bd = c.el.querySelector(".badge");
-    wxEl.textContent = L.weather && wx ? `${(live.WMO[wx.weather_code] || ["", ""])[1]} ${Math.round(wx.temperature_2m)}°` : "";
-    if (L.air && aq?.european_aqi != null) { aqEl.hidden = false; aqEl.style.background = live.aqiInfo(aq.european_aqi)[1]; aqEl.title = "Qualidade do ar: " + live.aqiInfo(aq.european_aqi)[0]; }
-    else aqEl.hidden = true;
-    const w = lv.warnByIso?.[c.iso];
-    bd.textContent = L.warnings && w?.level ? ({ yellow: "🟡", orange: "🟠", red: "🔴" })[w.level] : "";
-  }
-}
-
-function openCity(c) {
-  const lv = state.live;
-  const wx = lv.weather?.[c.idx], aq = lv.air?.[c.idx];
-  const st = state.dstats[c.iso] || {};
-  const dname = state.districts.find((d) => d.iso === c.iso)?.name || "";
-  const fires = (lv.fires || []).filter((f) => f.cell?.district?.iso === c.iso);
-  const quakes = (lv.quakes || []).filter((q) => haversineKm(q.lat, q.lon, c.lat, c.lon) < 80);
-  const warns = (lv.warnByIso?.[c.iso]?.list || []).filter((w) => c.warn.includes(w.area) || c.iso === "PT-20");
-  const pct = (k) => (st.n ? Math.round((100 * st[k]) / st.n) : 0);
-  const fmt = (n) => n.toLocaleString("pt-PT");
-  const [aqTxt, aqCol] = live.aqiInfo(aq?.european_aqi);
-  const wmo = wx ? live.WMO[wx.weather_code] || ["—", ""] : ["sem dados", ""];
-  $("#citybody").innerHTML = `
-    <h3>${c.capital ? "★ " : ""}${c.name}</h3>
-    <div class="district" style="border-left:4px solid ${DISTRICT_COLORS[c.iso]};padding-left:6px">${dname}</div>
-    <div class="stats">
-      <div class="stat"><b>${fmt(c.pop)}</b><span>Habitantes (concelho)</span></div>
-      <div class="stat"><b>${wx ? `${wmo[1]} ${wx.temperature_2m.toFixed(1)} °C` : "—"}</b><span>${wmo[0]}</span></div>
-      <div class="stat"><b>${wx ? `${Math.round(wx.wind_speed_10m)} km/h` : "—"}</b><span>Vento · Hum. ${wx ? wx.relative_humidity_2m + "%" : "—"}</span></div>
-      <div class="stat"><b style="color:${aqCol}">${aq?.european_aqi ?? "—"}</b><span>Ar: ${aqTxt}${aq ? ` · PM2.5 ${aq.pm2_5}` : ""}</span></div>
-      <div class="stat"><b>${fires.length}</b><span>Incêndios no distrito</span></div>
-      <div class="stat"><b>${quakes.length}</b><span>Sismos &lt;80 km (48 h)</span></div>
-    </div>
-    <div><b>Território do distrito</b> (grelha): ${pct("forest")}% floresta · ${pct("crop")}% cultivo · ${pct("mountain")}% montanha · ponto alto ≈ ${fmt(st.maxH || 0)} m</div>
-    ${warns.length ? `<div style="margin-top:8px"><b>Avisos IPMA</b><ul>${warns.map((w) => `<li class="lvl-${w.level}">${live.LEVEL_PT[w.level]} · ${w.type}${w.active ? "" : " (a partir de " + new Date(w.start).toLocaleString("pt-PT", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" }) + ")"}${w.text ? `<br><small>${escapeHtml(w.text)}</small>` : ""}</li>`).join("")}</ul></div>` : ""}
-    ${fires.length ? `<div style="margin-top:6px"><b>Incêndios</b><ul>${fires.slice(0, 8).map((f) => `<li>${escapeHtml(f.concelho || "")} — ${escapeHtml(f.nature)} · ${escapeHtml(f.status)} · 👨‍🚒 ${f.man}</li>`).join("")}</ul></div>` : ""}
-    <div class="src">Meteorologia e ar: Open-Meteo · Avisos e sismos: IPMA · Incêndios: fogos.pt/ANEPC · População: ${escapeHtml(state.popSource)}</div>`;
+function openConcelho(c, fly = true) {
+  S.selection = { conc: c, segs: outlineOf(S.regions, c) };
+  $("#citybody").innerHTML = concelhoHtml(S, c);
   $("#city").hidden = false;
-  if (c.world) flyTo(c.world, Math.max(state.renderer.cam.z, c.iso === "PT-20" || c.iso === "PT-30" ? 4 : 2.6));
+  $("#city").scrollTop = 0;
+  fillConcelhoLive(S, c, DEMO);
+  if (fly && c.world) flyTo(c.world, Math.max(S.cam.z, c.cell?.region.place.s !== 1 ? 9 : Math.min(9, 4 + 30000 / Math.max(800, c.area * 60))));
+  camDirty = true;
+}
+function closeConcelho() { $("#city").hidden = true; S.selection = null; camDirty = true; }
+
+function selectPlane(p) {
+  S.selectedPlane = p;
+  const box = $("#unit");
+  const render = () => {
+    $("#unitbody").innerHTML = planeHtml(p);
+    $("#follow").addEventListener("click", () => { p.follow = !p.follow; render(); });
+  };
+  render();
+  box.hidden = false;
 }
 
-function escapeHtml(s) {
-  return String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+// ------------------------------------------------------------------ lentes
+function buildLensBar() {
+  const bar = $("#lensbar");
+  bar.innerHTML = LENSES.map((l, i) => `<button data-i="${i}" title="${l.name} (tecla ${i + 1})"><span>${l.icon}</span><small>${l.name}</small></button>`).join("");
+  bar.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => setLens(LENSES[+b.dataset.i])));
+  setLens(S.lens);
 }
-
-function buildLegend() {
-  $("#legend").innerHTML = LEGEND.map(([n, c]) => `<span><i style="background:${rgb(c)}"></i>${n}</span>`).join("");
+function setLens(l) {
+  S.lens = l;
+  document.querySelectorAll("#lensbar button").forEach((b) => b.classList.toggle("on", LENSES[+b.dataset.i] === l));
+  const lg = $("#lenslegend");
+  if (l.legend) {
+    lg.hidden = false;
+    lg.innerHTML = `<b>${l.icon} ${l.name}</b>` + l.legend().map(([t, c]) => `<div><i style="background:${c}"></i>${esc(t)}</div>`).join("") + (l.live && !S.weather?.ready ? `<div class="dim">sem dados meteorológicos</div>` : "");
+  } else lg.hidden = true;
+  map.invalidate();
+  camDirty = true;
 }
 
 // ------------------------------------------------------------------ dados ao vivo
-async function refresh() {
-  const btn = $("#refresh");
-  btn.classList.add("spin");
-  const lv = state.live;
-  lv.errors = {};
-  const cities = state.cities;
+class Plane {
+  constructor(d) { this.update(d); }
+  update(d) {
+    if (this.last) this.blend = { from: { ...this.last }, t0: Date.now() };
+    Object.assign(this, d);
+    this.t0 = Date.now() - (d.seenPos || 0) * 1000;
+    this.reg = regionAt(d.lon, d.lat) || S.regions[0];
+  }
+  posAt(now) {
+    const dt = Math.min(DEMO ? 1e9 : 90, (now - this.t0) / 1000);
+    const dist = ((this.gs || 0) * 1.852 * dt) / 3600;
+    const a = ((this.track || 0) * Math.PI) / 180;
+    const lat = this.lat + (dist * Math.cos(a)) / 111.2;
+    const lon = this.lon + (dist * Math.sin(a)) / (111.2 * Math.cos((lat * Math.PI) / 180));
+    let [wx, wy] = this.reg.lonLatToWorld(lon, lat);
+    if (this.blend) {
+      const k = Math.min(1, (now - this.blend.t0) / 1500);
+      wx = this.blend.from.wx + (wx - this.blend.from.wx) * k;
+      wy = this.blend.from.wy + (wy - this.blend.from.wy) * k;
+      if (k >= 1) this.blend = null;
+    }
+    this.last = { wx, wy, lat, lon };
+    return this.last;
+  }
+}
+
+function applyPlanes(list) {
+  const old = new Map(S.planes.map((p) => [p.hex, p]));
+  S.planes = list.filter((d) => regionAt(d.lon, d.lat)).map((d) => {
+    const p = old.get(d.hex);
+    if (p) { p.update(d); return p; }
+    return new Plane(d);
+  });
+  if (S.selectedPlane && !S.planes.includes(S.selectedPlane)) { S.selectedPlane = null; $("#unit").hidden = true; }
+  setRes("planes", S.planes.length);
+}
+
+let demoCache = null;
+async function refreshPlanes() {
   if (DEMO) {
-    const d = live.demoData(cities);
-    Object.assign(lv, { weather: d.weather, air: d.air, warnings: d.warnings, quakes: d.quakes.list, quakeSrc: "demo", fires: d.fires });
+    demoCache ||= live.demoData();
+    if (!S.planes.length) applyPlanes(demoCache.planes.list);
+    else for (const p of S.planes) { // continuar o voo
+      const pos = p.last || p.posAt(Date.now());
+      if (!p.reg.containsWorld(pos.wx, pos.wy)) p.track = (p.track + 180) % 360;
+      Object.assign(p, { lat: pos.lat, lon: pos.lon, t0: Date.now() });
+    }
+    S.live.planeSrc = "demo";
+    return;
+  }
+  try {
+    const r = await live.loadPlanes();
+    applyPlanes(r.list);
+    S.live.planeSrc = r.src;
+    delete S.live.errors.planes;
+  } catch (e) {
+    S.live.errors.planes = e.message;
+  }
+  updateStatus();
+}
+
+async function refreshWeather() {
+  try {
+    const grid = DEMO ? (demoCache ||= live.demoData()).grid : await live.loadWeatherGrid();
+    S.weather = new live.WeatherField(grid);
+    delete S.live.errors.weather;
+  } catch (e) { S.live.errors.weather = e.message; }
+  // temperatura média (pontos do continente)
+  const temps = S.weather?.points.filter((p) => p.lon > -10).map((p) => p.cur.temperature_2m) || [];
+  setRes("temp", temps.length ? (temps.reduce((a, b) => a + b, 0) / temps.length).toFixed(1) + "°" : "—");
+  if (S.lens.live) map.invalidate();
+  banners.updateLive();
+  camDirty = true;
+  // qualidade do ar nas capitais
+  try {
+    const caps = S.concelhos.filter((c) => c.isCapital);
+    const air = DEMO ? (demoCache ||= live.demoData()).air(caps.length) : await live.loadAir(caps);
+    const vals = air.map((a) => a?.european_aqi).filter((v) => v != null);
+    const worst = vals.length ? Math.max(...vals) : null;
+    setRes("aqi", worst != null ? `${worst} · ${live.aqiInfo(worst)[0]}` : "—", worst > 60);
+    delete S.live.errors.air;
+  } catch (e) { S.live.errors.air = e.message; }
+  updateStatus();
+}
+
+let firstEvents = true;
+async function refreshEvents() {
+  const L = S.live;
+  const prevFires = new Set((L.fires || []).map((f) => f.id)), prevQuakes = new Set((L.quakes || []).map((q) => q.time + ":" + q.mag));
+  if (DEMO) {
+    const d = (demoCache ||= live.demoData());
+    Object.assign(L, { warnings: d.warnings, quakes: d.quakes.list, quakeSrc: "demo", fires: d.fires });
   } else {
-    const jobs = {
-      weather: live.loadWeather(cities),
-      air: live.loadAir(cities),
-      warnings: live.loadWarnings(),
-      quakes: live.loadQuakes(),
-      fires: live.loadFires(),
-    };
+    const jobs = { warnings: live.loadWarnings(), quakes: live.loadQuakes(), fires: live.loadFires() };
     const keys = Object.keys(jobs);
-    const res = await Promise.allSettled(Object.values(jobs));
-    res.forEach((r, i) => {
+    (await Promise.allSettled(Object.values(jobs))).forEach((r, i) => {
       const k = keys[i];
       if (r.status === "fulfilled") {
-        if (k === "quakes") { lv.quakes = r.value.list; lv.quakeSrc = r.value.src; }
-        else lv[k] = r.value;
-      } else {
-        lv.errors[k] = r.reason?.message || String(r.reason);
-        console.warn("Fonte falhou:", k, r.reason);
-      }
+        if (k === "quakes") { L.quakes = r.value.list; L.quakeSrc = r.value.src; } else L[k] = r.value;
+        delete L.errors[k];
+      } else L.errors[k] = r.reason?.message || String(r.reason);
     });
   }
-  // enriquecer
-  lv.warnByIso = lv.warnings ? live.warningsByIso(lv.warnings, cities) : null;
-  for (const q of lv.quakes || []) { q.world = worldOf(q.lon, q.lat); q.phase = Math.random(); }
-  for (const f of lv.fires || []) { f.world = worldOf(f.lon, f.lat); f.cell = cellAtLonLat(f.lon, f.lat); f.phase = Math.random(); }
-  lv.updated = new Date();
-  btn.classList.remove("spin");
-  updateResources();
-  updateBanners();
-  updateEvents();
+  const sig = JSON.stringify(L.warnings?.map((w) => w.area + w.level + (w.start <= Date.now())) || []);
+  L.warnByIso = L.warnings ? live.warningsByIso(L.warnings) : null;
+  if (sig !== L.warnSig) { L.warnSig = sig; map.invalidate(); }
+  for (const q of L.quakes || []) { q.world = worldOf(q.lon, q.lat); q.phase = Math.random(); }
+  for (const f of L.fires || []) { f.world = worldOf(f.lon, f.lat); f.cell = cellAt(f.lon, f.lat); f.phase = Math.random(); }
+  L.updated = Date.now();
+  // notificações de novidades
+  if (!firstEvents) {
+    for (const f of L.fires || []) if (!prevFires.has(f.id)) toast("🔥", `Novo incêndio em <b>${esc(f.concelho || f.district)}</b><br><small>${esc(f.nature)}</small>`, () => flyTo(f.world, 8));
+    for (const q of L.quakes || []) if (!prevQuakes.has(q.time + ":" + q.mag)) toast("〰️", `Sismo <b>M${q.mag.toFixed(1)}</b><br><small>${esc(q.place)}</small>`, () => flyTo(q.world, 6));
+  } else if (L.fires?.length || L.quakes?.length || Object.keys(L.warnByIso || {}).length) {
+    const n = (L.fires?.length || 0);
+    toast("📜", `Bem-vindo ao reino.<br><small>${n} incêndio(s) ativo(s), ${L.quakes?.length || 0} sismo(s) em 48 h, avisos em ${Object.keys(L.warnByIso || {}).length} distrito(s).</small>`);
+  }
+  firstEvents = false;
+  setRes("fires", L.fires ? L.fires.length : "—", L.fires?.length > 0);
+  const active = L.warnings ? L.warnings.filter((w) => w.start <= Date.now()) : null;
+  setRes("warn", active ? active.length : "—", active?.some((w) => w.level !== "yellow"));
+  setRes("quake", L.quakes ? L.quakes.length : "—", L.quakes?.some((q) => q.mag >= 3.5));
+  renderEvents();
+  banners.updateLive();
   updateStatus();
-  redraw();
+  camDirty = true;
 }
 
-function updateResources() {
-  const lv = state.live;
-  const set = (k, v, alert) => {
-    const li = document.querySelector(`#resources li[data-k="${k}"]`);
-    li.querySelector("b").textContent = v;
-    li.classList.toggle("alert", !!alert);
-  };
-  const temps = (lv.weather || []).map((w) => w?.temperature_2m).filter((v) => v != null);
-  set("temp", temps.length ? (temps.reduce((a, b) => a + b, 0) / temps.length).toFixed(1) + "°" : "—");
-  set("fires", lv.fires ? lv.fires.length : "—", lv.fires?.length > 0);
-  const active = lv.warnings ? lv.warnings.filter((w) => w.start <= Date.now()) : null;
-  set("warn", active ? active.length : "—", active?.some((w) => w.level !== "yellow"));
-  set("quake", lv.quakes ? lv.quakes.length : "—", lv.quakes?.some((q) => q.mag >= 3.5));
-  const aqis = (lv.air || []).map((a) => a?.european_aqi).filter((v) => v != null);
-  const worst = aqis.length ? Math.max(...aqis) : null;
-  set("aqi", worst != null ? `${worst} · ${live.aqiInfo(worst)[0]}` : "—", worst > 60);
+async function refreshAll() {
+  $("#refresh").classList.add("spin");
+  await Promise.allSettled([refreshEvents(), refreshWeather(), S.layers.planes ? refreshPlanes() : null]);
+  $("#refresh").classList.remove("spin");
 }
 
-function updateEvents() {
-  const lv = state.live;
-  const items = [];
-  const now = Date.now();
-  const rank = { red: 3, orange: 2, yellow: 1 };
-  const isoName = (iso) => state.districts.find((d) => d.iso === iso)?.name || iso;
-  if (lv.warnByIso) {
-    for (const [iso, e] of Object.entries(lv.warnByIso)) {
-      const seen = new Set();
-      for (const w of e.list) {
-        const key = w.type + w.level + w.active;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const city = state.cities.find((c) => c.iso === iso);
-        items.push({
-          icon: { yellow: "🟡", orange: "🟠", red: "🔴" }[w.level], sort: 100 * rank[w.level] + (w.active ? 50 : 0),
-          html: `Aviso ${live.LEVEL_PT[w.level]} de ${w.type} — ${isoName(iso)}<small>${w.active ? "em vigor até" : "a partir de"} ${fmtTime(w.active ? w.end : w.start)}</small>`,
-          go: city?.world,
-        });
-      }
-    }
-  }
-  for (const f of lv.fires || []) {
-    items.push({
-      icon: "🔥", sort: 250 + (f.important ? 100 : 0) + Math.min(80, f.man / 5),
-      html: `${escapeHtml(/inc[eê]ndio/i.test(f.nature) ? f.nature : "Incêndio · " + (f.nature || "?"))} em ${escapeHtml(f.concelho || f.district || "?")}<small>${escapeHtml(f.status)} · ${f.man} operacionais · ${f.terrain} meios terrestres · ${f.aerial} aéreos</small>`,
-      go: f.world,
-    });
-  }
-  for (const q of lv.quakes || []) {
-    items.push({
-      icon: "〰️", sort: 80 + q.mag * 30 - (now - q.time) / 3.6e6,
-      html: `Sismo M${q.mag.toFixed(1)} · ${escapeHtml(q.place)}<small>${fmtTime(q.time)} · prof. ${Math.round(q.depth)} km${q.sensed ? " · sentido" : ""}</small>`,
-      go: q.world,
-    });
-  }
-  items.sort((a, b) => b.sort - a.sort);
+function renderEvents() {
   const ol = $("#eventlist");
+  const items = eventsList(S);
   ol.innerHTML = "";
-  if (!items.length) {
-    const ok = Object.keys(lv.errors).length === 0;
-    ol.innerHTML = `<li class="muted">${ok ? "Tudo calmo no reino: sem avisos, incêndios ou sismos registados." : "Sem eventos (algumas fontes indisponíveis)."}</li>`;
-  }
+  if (!items.length) ol.innerHTML = `<li class="muted">${Object.keys(S.live.errors).length ? "Sem eventos (algumas fontes indisponíveis)." : "Tudo calmo no reino: sem avisos, incêndios ou sismos."}</li>`;
   for (const it of items.slice(0, 40)) {
     const li = document.createElement("li");
     li.dataset.icon = it.icon;
     li.innerHTML = it.html;
-    if (it.go) li.addEventListener("click", () => flyTo(it.go, 4));
+    if (it.go) li.addEventListener("click", () => flyTo(it.go, 7));
     ol.appendChild(li);
   }
+  $("#events h2 .count").textContent = items.length ? `(${items.length})` : "";
 }
 
-function fmtTime(t) {
-  return new Date(t).toLocaleString("pt-PT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+function setRes(k, v, alert) {
+  const li = document.querySelector(`#resources li[data-k="${k}"]`);
+  if (!li) return;
+  li.querySelector("b").textContent = v;
+  li.classList.toggle("alert", !!alert);
 }
 
+function status(t) { $("#status").textContent = t; }
 function updateStatus() {
-  const lv = state.live;
-  const names = { weather: "meteorologia", air: "qualidade do ar", warnings: "avisos IPMA", quakes: "sismos", fires: "incêndios" };
-  const failed = Object.keys(lv.errors).map((k) => names[k]);
-  let txt = DEMO ? "⚠ MODO DEMONSTRAÇÃO — dados fictícios · " : "";
-  txt += `Atualizado às ${lv.updated.toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" })}`;
-  if (lv.quakeSrc && !DEMO) txt += ` · sismos: ${lv.quakeSrc}`;
-  if (failed.length === 5) txt += " · sem ligação às fontes de dados (experimenta ?demo=1 para ver o mapa com dados fictícios)";
+  const names = { weather: "meteorologia", air: "qualidade do ar", warnings: "avisos IPMA", quakes: "sismos", fires: "incêndios", planes: "aviões" };
+  const failed = Object.keys(S.live.errors).map((k) => names[k]).filter(Boolean);
+  let txt = DEMO ? "⚠ MODO DEMONSTRAÇÃO — dados ao vivo fictícios · " : "";
+  if (S.live.updated) txt += `Atualizado às ${new Date(S.live.updated).toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" })}`;
+  if (!DEMO && S.live.planeSrc) txt += ` · aviões: ${S.live.planeSrc}`;
+  if (failed.length >= 5) txt += " · sem ligação às fontes (experimenta ?demo=1)";
   else if (failed.length) txt += ` · indisponível: ${failed.join(", ")}`;
-  $("#status").textContent = txt;
+  status(txt);
 }
 
 function updateClock() {
-  const d = new Date();
-  $("#clock").textContent = d.toLocaleString("pt-PT", { weekday: "short", day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const d = S.now();
+  $("#clock").textContent = d.toLocaleString("pt-PT", { weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  if (Date.now() - (updateClock.t || 0) > 5000) {
+    updateClock.t = Date.now();
+    const { rise, set } = sunTimes(d, 38.72, -9.14);
+    const night = S.regions[0]?.night ?? 0;
+    const hm = (t) => (t ? t.toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" }) : "—");
+    $("#sun").innerHTML = `${night > 0.5 ? "🌙" : night > 0.05 ? "🌇" : "☀️"} <small>${hm(rise)}–${hm(set)}</small>`;
+    updateClock.sun = true;
+  }
 }
 
 boot().catch((e) => {
   console.error(e);
-  $("#status").textContent = "Erro ao carregar o mapa: " + e.message;
+  status("Erro ao carregar o mapa: " + e.message);
 });

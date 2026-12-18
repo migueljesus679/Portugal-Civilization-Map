@@ -1,68 +1,99 @@
 # Portugal — Mapa de Civilização em Tempo Real
 
-Mapa de Portugal em hexágonos, ao estilo dos jogos de estratégia por turnos, construído com **dados reais**:
-o terreno vem de dados de altitude e de ocupação do solo, e as camadas ao vivo (meteorologia, avisos, incêndios,
-sismos e qualidade do ar) atualizam-se a cada 5 minutos.
+Mapa de Portugal em hexágonos de 2 km, ao estilo dos jogos de estratégia por turnos, construído com **dados reais**:
+terreno, florestas, vinhas, montado, cidades, rios, autoestradas, barragens, parques eólicos e castelos vêm de dados
+abertos, e as camadas ao vivo (tempo, nuvens e chuva, avisos, incêndios, sismos, qualidade do ar e aviões) atualizam-se
+sozinhas. O ciclo dia/noite segue o sol real.
 
 ![Visão geral](docs/visao-geral.jpg)
-![Zoom na Serra da Estrela](docs/zoom-serra-da-estrela.jpg)
+![Porto e Gaia em detalhe](docs/zoom-porto.jpg)
+![Serra da Estrela](docs/zoom-serra-da-estrela.jpg)
+![O Porto à noite, com chuva](docs/noite-porto.jpg)
 
 ## Como abrir
 
-É uma página estática; não precisa de servidor próprio, mas precisa de ser servida por HTTP (não abre com `file://`):
+É uma página estática, mas tem de ser servida por HTTP (não abre com `file://`):
 
 ```bash
 python3 -m http.server 8000
 # abrir http://localhost:8000
 ```
 
-- `?demo=1` — mostra o mapa com **dados fictícios** (útil sem internet ou para ver todas as camadas a funcionar).
-- Rato: arrastar para mover, roda para zoom. Teclado: `+` / `-`, `0` para repor a vista, `Esc` fecha o painel.
-- Clicar numa cidade (ou num hexágono) abre o painel do distrito.
+- `?demo=1` — **dados ao vivo fictícios** (útil sem internet ou para ver todas as camadas a funcionar).
+- `?hora=22:00` — simula outra hora do dia (para ver a noite e as luzes das cidades).
 
 ### Publicar no GitHub Pages
 Settings → Pages → *Deploy from a branch* → escolher o ramo e a pasta `/ (root)`.
+
+## O que se pode fazer
+
+- **Explorar**: arrastar, roda do rato ou dois dedos para zoom (do país inteiro até cada hexágono), setas do teclado,
+  `+` / `-`, `0` repõe a vista. O minimapa (canto inferior direito) também se pode arrastar.
+- **Hexágonos**: passar o rato mostra o terreno, a altitude, o concelho, o tempo naquele sítio e os rendimentos
+  (🌾 comida, ⚙️ produção, 💰 ouro, 🔬 ciência, 🎭 cultura), calculados a partir do que lá existe de facto.
+- **Concelhos**: os 308 concelhos têm estandarte com população, tempo atual e avisos; com mais zoom aparecem as
+  estatísticas (negócios, restauração, alojamento, ensino, saúde, património) e títulos como *Capital do Norte*,
+  *Teto de Portugal* ou *Capital do vento*. Clicar abre o painel do concelho: população e posição no país, área,
+  densidade, ponto mais alto, tempo agora e previsão para 4 dias, qualidade do ar, avisos, incêndios e sismos
+  próximos, serviços, ocupação do território, recursos e monumentos.
+- **Lentes** (teclas `1`–`7`): Terreno, Política (distritos), População (densidade), Relevo, Temperatura (ao vivo),
+  Turismo (alojamentos por habitante) e Comércio (negócios por habitante).
+- **Camadas**: estandartes, rios, ferrovia, autoestradas, grelha, recursos, nuvens e chuva, dia/noite, aviões,
+  incêndios, sismos, avisos IPMA, fronteiras e névoa sobre Espanha — cada uma liga e desliga.
+- **Aviões**: os voos sobre Portugal movem-se em tempo real; clicar num avião segue-o.
+- **Pesquisa** (`/`): concelhos e monumentos Património Mundial, com voo até lá.
+- **Notícias do Reino**: incêndios, avisos e sismos recentes; clicar leva ao local.
 
 ## O que é real e de onde vem
 
 | Camada | Fonte | Atualização |
 |---|---|---|
-| Distritos e regiões autónomas | [Natural Earth](https://www.naturalearthdata.com/) admin-1 (domínio público) | estático |
-| Altitude (planície / colinas / montanha) | [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) (SRTM e outros) | estático |
-| Floresta, cultivo, urbano, mato, zonas húmidas, água | [ESA WorldCover 2021](https://esa-worldcover.org/) 10 m (CC BY 4.0) | estático |
-| População das cidades | Censos 2021 (INE), população do concelho | estático |
-| Temperatura, tempo, vento, humidade | [Open-Meteo](https://open-meteo.com/) | ao vivo |
-| Qualidade do ar (índice europeu, PM2.5…) | [Open-Meteo Air Quality](https://open-meteo.com/en/docs/air-quality-api) (CAMS) | ao vivo |
-| Avisos meteorológicos | [IPMA](https://api.ipma.pt/) | ao vivo |
-| Sismos (últimas 48 h) | IPMA (recurso: USGS) | ao vivo |
-| Incêndios ativos | [fogos.pt](https://fogos.pt/) (dados ANEPC) | ao vivo |
+| Concelhos, distritos, sedes, população, rios, estradas, ferrovia, barragens, eólicas, solares, aeroportos, castelos, universidades, praias, vinhas, pomares, salinas, estufas, pedreiras, serviços | [Overture Maps](https://overturemaps.org/) (sobretudo OpenStreetMap, ODbL) | estático |
+| Floresta, cultivo, pastagem, mato, urbano, zonas húmidas, água | [ESA WorldCover 2021](https://esa-worldcover.org/) 10 m (CC BY 4.0) | estático |
+| Altitude (planície / colinas / montanha / neve) | [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) (SRTM e outros) | estático |
+| Monumentos Património Mundial, minas e portos principais | lista curada em `tools/curated.json` | estático |
+| Temperatura, tempo, nuvens, chuva, vento, previsão | [Open-Meteo](https://open-meteo.com/) (grelha de pontos, interpolada) | 15 min |
+| Qualidade do ar (índice europeu, PM2.5…) | [Open-Meteo Air Quality](https://open-meteo.com/en/docs/air-quality-api) (CAMS) | 15 min |
+| Avisos meteorológicos | [IPMA](https://api.ipma.pt/) | 5 min |
+| Sismos (últimas 48 h) | IPMA (recurso: USGS) | 5 min |
+| Incêndios ativos | [fogos.pt](https://fogos.pt/) (dados ANEPC) | 5 min |
+| Aviões | [adsb.lol](https://adsb.lol/) (recurso: airplanes.live) | 15 s |
+| Dia e noite | posição real do sol, calculada no navegador | contínuo |
 
-Cada fonte ao vivo é independente: se uma falhar, as outras continuam e a barra inferior indica qual está indisponível.
+Cada fonte ao vivo é independente: se uma falhar, as outras continuam e a barra inferior diz o que está indisponível.
+Os pedidos são feitos diretamente pelo navegador; se alguma fonte bloquear pedidos de outros sites (CORS), essa
+camada aparece como indisponível.
 
-> Nota: os pedidos às APIs são feitos diretamente pelo navegador. Se alguma fonte bloquear pedidos de outros sites
-> (CORS), essa camada aparece como "indisponível". As do Open-Meteo permitem-no de certeza.
+## Regenerar os dados
 
-## Regenerar o terreno
-
-O ficheiro `data/map.json` já está incluído. Para o gerar de novo (por exemplo, com hexágonos mais pequenos):
+Os ficheiros em `data/` já estão incluídos. Para os gerar de novo:
 
 ```bash
-pip install numpy pillow shapely rasterio
-python3 tools/build_data.py
+pip install pyarrow numpy pillow shapely rasterio pyproj
+python3 tools/fetch_overture.py        # descarrega os extratos da Overture para .cache/ (~1 GB)
+python3 tools/build_data.py            # gera data/map.json, data/concelhos.json, data/vectors.json
 ```
 
 O tamanho dos hexágonos e as regiões estão em `REGIONS`, no topo de `tools/build_data.py`.
+`PTMAP_REUSE=1` reaproveita a grelha já calculada quando só se mexe nos concelhos ou nos vetores.
 
 ## Estrutura
 
 ```
-index.html            página
-css/style.css         aspeto (barra de recursos, estandartes, painéis)
-js/geo.js             grelha hexagonal e colocação das regiões (Açores e Madeira em caixas)
-js/render.js          desenho do terreno, fronteiras, cidades, incêndios e sismos animados
-js/live.js            fontes de dados ao vivo + modo demonstração
-js/main.js            câmara, interação, painel de cidade, notícias
-data/map.json         grelha gerada (terreno, altitude, distrito)
-data/cities.json      capitais de distrito e das ilhas
-tools/build_data.py   gerador da grelha
+index.html              página
+css/style.css           aspeto (barra de recursos, estandartes, painéis, lentes)
+js/main.js              arranque, câmara, interação, atualizações ao vivo
+js/geo.js               grelha hexagonal, regiões (Açores e Madeira em caixas), sol
+js/art.js               arte procedimental dos hexágonos (árvores, casas, campos, vinhas, montanhas, cidades)
+js/chunks.js            desenho em blocos com vários níveis de detalhe, fronteiras, rios e estradas
+js/fx.js                animações: dia/noite, luzes, nuvens, chuva, neve, relâmpagos, incêndios, sismos, aviões
+js/lenses.js            lentes (política, população, relevo, temperatura, turismo, comércio)
+js/live.js              fontes ao vivo + modo demonstração
+js/ui.js                estandartes, dicas, painel do concelho, minimapa, pesquisa
+data/map.json           grelha (terreno, ocupação, altitude, concelho, recursos)
+data/concelhos.json     308 concelhos: sede, população, área, estatísticas, títulos
+data/vectors.json       rios, autoestradas e ferrovia
+tools/fetch_overture.py descarrega os dados da Overture Maps
+tools/build_data.py     gera os ficheiros de data/
+tools/curated.json      monumentos, minas e portos
 ```
