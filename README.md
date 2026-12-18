@@ -54,8 +54,8 @@ qualidade do ar funcionam diretamente, mas **aviões e incêndios precisam de um
 um Cloudflare Worker (`tools/cloudflare-worker.js`), que faz o mesmo que o servidor local, mas na nuvem:
 
 1. Cria uma conta gratuita em [dash.cloudflare.com](https://dash.cloudflare.com/sign-up).
-2. **Workers & Pages → Create → Create Worker** (modelo «Hello World»), dá-lhe um nome (p. ex. `mapa-portugal`)
-   e carrega em **Deploy**.
+2. **Compute → Workers & Pages → Create application → Start with Hello World!**, dá-lhe um nome
+   (p. ex. `mapa-portugal`) e carrega em **Deploy**.
 3. **Edit code**: apaga o código de exemplo, cola o conteúdo de `tools/cloudflare-worker.js` e carrega em **Deploy**.
 4. No Worker, **Settings → Variables and Secrets → Add**:
    - `FOGOS_TOKEN`, tipo **Secret**, com a chave do fogos.pt (fica cifrada na Cloudflare; nunca a ponhas no GitHub);
