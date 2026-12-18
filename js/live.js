@@ -34,7 +34,7 @@ async function getJSON(url, ms = 15000) {
 // Proxy para as fontes que o navegador bloqueia (CORS, filtros, recusa de pedidos de páginas web):
 //  - local: tools/servidor.py, quando é ele a servir o mapa;
 //  - na nuvem: um Cloudflare Worker (tools/cloudflare-worker.js), para o mapa no GitHub Pages.
-let proxy = null, fogosToken = false; // proxy = { base, kind: "local" | "nuvem" }
+let proxy = null, fogosToken = false, openskyAuth = false; // proxy = { base, kind: "local" | "nuvem" }
 async function ping(url) {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), 6000);
@@ -64,6 +64,7 @@ export async function detectProxy() {
     if (cloud && (j = await ping(cloud + "/ping"))) proxy = { base: cloud + "/?u=", kind: "nuvem" };
   }
   fogosToken = !!j?.fogosToken;
+  openskyAuth = !!j?.openskyAuth; // o Worker tem conta OpenSky: passa a ser a fonte principal dos aviões
   return proxy;
 }
 export const hasProxy = () => !!proxy;
@@ -248,7 +249,7 @@ export async function loadQuakes() {
 
 export async function loadFires() {
   // só incêndios (sem "all=1", que traz todas as ocorrências da proteção civil e pode demorar demasiado)
-  // A API do fogos.pt passou a exigir uma chave pessoal (cabeçalho FOGOS-PT-AUTH). A chave fica no servidor
+  // A API do fogos.pt passou a exigir uma chave pessoal (cabeçalho X-API-Key). A chave fica no servidor
   // local (tools/fogos-token.txt) e nunca na página; sem ela, explica-se o que falta.
   let d;
   try {
@@ -295,8 +296,11 @@ const PLANE_SOURCES = [
   { name: "adsb.lol", get: (areas) => areasParallel(areas, (la, lo, nm) => `https://api.adsb.lol/v2/lat/${la}/lon/${lo}/dist/${nm}`, 12000) },
   { name: "adsb.fi", get: (areas) => areasSequential(areas, (la, lo, nm) => `https://opendata.adsb.fi/api/v2/lat/${la}/lon/${lo}/dist/${nm}`, 12000) },
   { name: "airplanes.live", get: (areas) => areasSequential(areas, (la, lo, nm) => `https://api.airplanes.live/v2/point/${la}/${lo}/${nm}`, 12000) },
-  { name: "OpenSky", minGap: 60e3, get: async () => [openskyToAc(await getJSON(via("https://opensky-network.org/api/states/all?lamin=36.4&lomin=-10.2&lamax=42.6&lomax=-6"), 30000))] },
+  // área < 25 graus² = 1 crédito por pedido (continente; a OpenSky cobre mal o mar à volta das ilhas)
+  { name: "OpenSky", minGap: 60e3, get: async () => [openskyToAc(await getJSON(via("https://opensky-network.org/api/states/all?lamin=36.9&lomin=-10&lamax=42.2&lomax=-5.6"), 30000))] },
 ];
+// com conta OpenSky no Worker, ela vem primeiro (as outras recusam pedidos vindos da Cloudflare)
+const sourceOrder = () => (openskyAuth ? [...PLANE_SOURCES].sort((a, b) => (b.name === "OpenSky") - (a.name === "OpenSky")) : PLANE_SOURCES);
 // Uma fonte que recusa (excesso de pedidos, acesso negado) fica em pausa durante algum tempo,
 // para não se insistir a cada 15 s e passar logo às outras.
 const planeCool = new Map(); // nome -> { until, msg }
@@ -311,18 +315,20 @@ function openskyToAc(d) {
     gs: s[9] != null ? s[9] * 1.94384 : 0, track: s[10] ?? 0, baro_rate: s[11] != null ? (s[11] / 0.3048) * 60 : 0, squawk: s[14], seen_pos: d.time && s[3] ? d.time - s[3] : 0,
   })) };
 }
-let planeSource = 0, planeCache = null;
+let planeSource = null, planeCache = null; // planeSource: nome da última fonte que respondeu
 export async function loadPlanes() {
   const errs = [];
-  for (let k = 0; k < PLANE_SOURCES.length; k++) {
-    const src = (planeSource + k) % PLANE_SOURCES.length;
-    const S = PLANE_SOURCES[src];
-    if (S.minGap && planeCache?.src === S.name && Date.now() - planeCache.t < S.minGap) return planeCache.out;
+  const order = sourceOrder();
+  const first = Math.max(0, order.findIndex((x) => x.name === planeSource));
+  for (let k = 0; k < order.length; k++) {
+    const S = order[(first + k) % order.length];
+    const gap = S.name === "OpenSky" && openskyAuth ? 30e3 : S.minGap;
+    if (gap && planeCache?.src === S.name && Date.now() - planeCache.t < gap) return planeCache.out;
     const cool = planeCool.get(S.name);
     if (cool && Date.now() < cool.until) { errs.push(`${S.name}: ${cool.msg} (em pausa)`); continue; }
     try {
       const res = await S.get(PLANE_AREAS);
-      planeSource = src;
+      planeSource = S.name;
       const seen = new Map();
       for (const r of res) for (const a of r.ac || r.aircraft || []) {
         if (a.lat == null || a.lon == null) continue;

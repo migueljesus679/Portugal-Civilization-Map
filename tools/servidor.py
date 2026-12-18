@@ -9,7 +9,7 @@ Uso:
     python3 tools/servidor.py            (Windows: py tools\\servidor.py)
     python3 tools/servidor.py --porta 8080 --sem-abrir
 
-Incêndios: a API do fogos.pt passou a exigir uma chave pessoal (cabeçalho FOGOS-PT-AUTH), pedida em
+Incêndios: a API do fogos.pt passou a exigir uma chave pessoal (cabeçalho X-API-Key), pedida em
 https://fogos.pt/api. Quando a tiveres, guarda-a na primeira linha de tools/fogos-token.txt (este ficheiro
 não vai para o git) ou passa-a com --fogos-token / variável FOGOS_PT_TOKEN. Fica só neste computador:
 nunca é enviada para a página nem para outro serviço além do api.fogos.pt.
@@ -76,8 +76,7 @@ def buscar(url):
             return hit[1], hit[2], hit[3]
     cab = dict(CABECALHOS)
     if FOGOS_TOKEN and urllib.parse.urlsplit(url).hostname == "api.fogos.pt":
-        cab["FOGOS-PT-AUTH"] = FOGOS_TOKEN  # só para o fogos.pt (a documentação já usou os dois nomes)
-        cab["X-API-Key"] = FOGOS_TOKEN
+        cab["X-API-Key"] = FOGOS_TOKEN  # só para o fogos.pt, e só neste cabeçalho (recusa outros)
     pedido = urllib.request.Request(url, headers=cab)
     try:
         with urllib.request.urlopen(pedido, timeout=TEMPO_LIMITE, context=_ssl) as r:

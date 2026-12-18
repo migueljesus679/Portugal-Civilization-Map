@@ -25,7 +25,7 @@ O servidor serve o mapa e faz por ti os pedidos às fontes que o navegador bloqu
 A barra inferior diz «via servidor local» quando está ativo. Deixa a janela do servidor aberta enquanto usas o mapa.
 
 **Incêndios (fogos.pt):** a API do fogos.pt passou a exigir uma chave pessoal em todos os pedidos (cabeçalho
-`FOGOS-PT-AUTH`), atribuída a pedido em [fogos.pt/api](https://fogos.pt/api) (ver também os
+`X-API-Key`), atribuída a pedido em [fogos.pt/api](https://fogos.pt/api) (ver também os
 [termos](https://fogos.pt/api-termos), que pedem atribuição e proíbem uso comercial). Quando a tiveres:
 
 1. cria o ficheiro `tools/fogos-token.txt` com a chave na primeira linha (o ficheiro está no `.gitignore`);
@@ -61,10 +61,17 @@ um Cloudflare Worker (`tools/cloudflare-worker.js`), que faz o mesmo que o servi
    - `FOGOS_TOKEN`, tipo **Secret**, com a chave do fogos.pt (fica cifrada na Cloudflare; nunca a ponhas no GitHub);
    - `ORIGENS`, tipo **Text**, com o endereço do teu site, p. ex. `https://o-teu-utilizador.github.io`
      (só esse site pode usar o Worker; sem esta variável qualquer site pode usar o teu Worker, e a tua chave).
-5. Abre `https://<nome-do-worker>.<subdomínio>.workers.dev/ping` — deve mostrar `"ok":true` e `"fogosToken":true`.
+5. **Aviões:** as fontes comunitárias (adsb.lol, adsb.fi, airplanes.live) recusam pedidos vindos da Cloudflare
+   (limite partilhado, proteção anti-robôs ou chave obrigatória). A que funciona é a **OpenSky**, com uma conta
+   gratuita: em [opensky-network.org](https://opensky-network.org/) regista-te, vai a **Account → API client**, cria um
+   cliente e junta ao Worker dois segredos, `OPENSKY_CLIENT_ID` e `OPENSKY_CLIENT_SECRET` (tipo **Secret**).
+   Dá 4000 créditos por dia; o mapa gasta 1 por pedido e o Worker pede no máximo de 30 em 30 s, partilhado por todos
+   os visitantes (até 2880 por dia). Cobre o continente; os Açores e a Madeira têm pouca cobertura na OpenSky.
+6. Abre `https://<nome-do-worker>.<subdomínio>.workers.dev/ping` — deve mostrar `"ok":true`, `"fogosToken":true`
+   e, com a OpenSky, `"openskyAuth":true`.
    Se mudares variáveis ou segredos depois de publicar, confirma em **Deployments** que a versão mais recente está
    ativa (senão: ⋯ → **Promote version**). `…/diagnostico` pergunta uma vez a cada fonte e mostra o que respondeu.
-6. Põe esse endereço (sem `/ping`) em `PROXY_NUVEM`, no ficheiro `js/config.js`, e publica.
+7. Põe esse endereço (sem `/ping`) em `PROXY_NUVEM`, no ficheiro `js/config.js`, e publica.
    Para experimentar antes, abre o mapa com `?proxy=https://<nome-do-worker>.<subdomínio>.workers.dev`.
 
 A barra inferior passa a dizer «via proxy na nuvem». O plano gratuito da Cloudflare dá 100 000 pedidos por dia
