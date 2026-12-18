@@ -6,4 +6,4 @@
 // Vazio = sem proxy na nuvem (usa o servidor local se existir, senão tenta direto).
 // Para experimentar sem editar este ficheiro: abrir o mapa com ?proxy=https://… (fica memorizado neste navegador;
 // ?proxy=0 esquece-o).
-export const PROXY_NUVEM = "";
+export const PROXY_NUVEM = "https://mapa-portugal.miguelclaudiojesus.workers.dev";
