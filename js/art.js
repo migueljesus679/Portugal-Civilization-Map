@@ -243,6 +243,33 @@ const PASTURE = ["rgba(255,255,210,0.16)", "rgba(20,50,10,0.12)", "rgba(230,210,
 const CROPS = ["#d9c46b", "#cdb75c", "#a9b85f", "#e3cf80", "#b9a24f", "#93ad5a", "#c7a866", "#8f9f4f"];
 const CROPS_N = ["#9fbf5f", "#b7c96a", "#d3c66e", "#86ad52", "#c2b35e", "#a6b85a"];
 
+// ------------------------------------------------------------------ sprites de detalhe
+// A arte de uma célula depende só do seu tipo (ocupação, relevo, zona climática, densidade) e de uma variante
+// aleatória. Desenha-se cada combinação uma vez por tamanho de hexágono e depois copia-se (drawImage),
+// o que é muito mais rápido do que redesenhar centenas de árvores e casas por bloco.
+const NV = 6; // variantes por tipo
+const ZONE_LAT = [41, 41, 40.35, 39.5, 38];
+function zoneOf(c) {
+  if (c.region.id !== "continente") return 0;
+  return c.lat > 40.5 ? 1 : c.lat > 40.2 ? 2 : c.lat > 38.8 ? 3 : 4;
+}
+const usesTrees = { forest: 1, grass: 1, shrub: 1 };
+export function detailKey(c, tier) {
+  if (c.water) return `${tier}w${c.terrain}${c.coastMask ? 1 : 0}${c.seed % NV}`;
+  const f = c.feature;
+  const big = f === "urban" && c.concelho && c.concelho.pop > 120000 && c.urban >= 6 ? 1 : 0;
+  return `${tier}${f}|${c.terrain}|${zoneOf(c)}|${usesTrees[f] ? c.trees >> 1 : 0}|${f === "urban" ? c.urban * 2 + big : 0}|${c.terrain === "mountain" && c.h > 1350 ? 1 : 0}|${c.seed % NV}`;
+}
+export function protoCell(c) {
+  const z = zoneOf(c);
+  const big = c.feature === "urban" && c.concelho && c.concelho.pop > 120000 && c.urban >= 6;
+  return {
+    seed: 1 + (c.seed % NV) * 7919 + (c.water ? 0 : c.feature.length * 104729), feature: c.feature, terrain: c.terrain, water: c.water,
+    coastMask: c.coastMask ? 1 : 0, lat: ZONE_LAT[z], region: { id: z === 0 ? "ilhas" : "continente" },
+    trees: (c.trees >> 1) * 2, urban: c.urban, concelho: { pop: big ? 200000 : 0 }, h: c.h > 1350 ? 1400 : 0,
+  };
+}
+
 // Desenha os elementos de uma célula. tier: 1 = simples, 2 = detalhado
 export function paintDetail(ctx, cell, x, y, R, tier) {
   const rnd = mulberry(cell.seed);

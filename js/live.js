@@ -11,12 +11,29 @@ async function getJSON(url, ms = 15000) {
       // o navegador não diz se foi a rede ou CORS; o pedido nem chegou a ter resposta
       throw new Error(e.name === "AbortError" ? "tempo esgotado" : "sem resposta (rede ou bloqueio do navegador)");
     }
-    if (!r.ok) throw new Error("HTTP " + r.status);
+    if (!r.ok) {
+      let m = "";
+      try { m = (await r.json()).erro || ""; } catch (e) { /* resposta sem JSON */ }
+      throw new Error("HTTP " + r.status + (m ? ` (${m})` : ""));
+    }
     return await r.json();
   } finally {
     clearTimeout(t);
   }
 }
+
+// Proxy local (tools/servidor.py): quando o mapa é servido por ele, as fontes que o navegador
+// bloqueia (CORS, filtros, recusa de pedidos de páginas web) passam pelo teu computador.
+let proxy = false;
+export async function detectProxy() {
+  try {
+    const r = await fetch("proxy/ping", { cache: "no-store" });
+    proxy = r.ok && (await r.json()).ok === true;
+  } catch (e) { proxy = false; }
+  return proxy;
+}
+export const hasProxy = () => proxy;
+const via = (url) => (proxy ? "proxy?u=" + encodeURIComponent(url) : url);
 
 export const WMO = {
   0: ["Céu limpo", "☀️"], 1: ["Pouco nublado", "🌤️"], 2: ["Parcialmente nublado", "⛅"], 3: ["Nublado", "☁️"],
@@ -197,8 +214,8 @@ export async function loadQuakes() {
 export async function loadFires() {
   // só incêndios (sem "all=1", que traz todas as ocorrências da proteção civil e pode demorar demasiado)
   let d;
-  try { d = await getJSON("https://api.fogos.pt/v2/incidents/active", 25000); }
-  catch (e) { d = await getJSON("https://api.fogos.pt/new/fires", 25000); }
+  try { d = await getJSON(via("https://api.fogos.pt/v2/incidents/active"), 25000); }
+  catch (e) { d = await getJSON(via("https://api.fogos.pt/new/fires"), 25000); }
   return (Array.isArray(d) ? d : d.data || [])
     .map((i) => ({
       id: String(i.id), lat: +i.lat, lon: +i.lng, district: i.district, concelho: i.concelho, freguesia: i.freguesia,
@@ -213,9 +230,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Fontes comunitárias. airplanes.live aceita 1 pedido por segundo; a OpenSky tem quota diária, por isso
 // só é usada em último recurso e no máximo uma vez por minuto (os aviões continuam a mover-se por estimativa).
 const PLANE_SOURCES = [
-  { name: "adsb.lol", get: (areas) => Promise.all(areas.map(([la, lo, nm]) => getJSON(`https://api.adsb.lol/v2/lat/${la}/lon/${lo}/dist/${nm}`, 12000))) },
-  { name: "airplanes.live", get: async (areas) => { const out = []; for (const [la, lo, nm] of areas) { out.push(await getJSON(`https://api.airplanes.live/v2/point/${la}/${lo}/${nm}`, 12000)); await sleep(1100); } return out; } },
-  { name: "OpenSky", minGap: 60e3, get: async () => [openskyToAc(await getJSON("https://opensky-network.org/api/states/all?lamin=36.4&lomin=-10.2&lamax=42.6&lomax=-6", 15000))] },
+  { name: "adsb.lol", get: (areas) => Promise.all(areas.map(([la, lo, nm]) => getJSON(via(`https://api.adsb.lol/v2/lat/${la}/lon/${lo}/dist/${nm}`), 12000))) },
+  { name: "airplanes.live", get: async (areas) => { const out = []; for (const [la, lo, nm] of areas) { out.push(await getJSON(via(`https://api.airplanes.live/v2/point/${la}/${lo}/${nm}`), 12000)); await sleep(1100); } return out; } },
+  { name: "OpenSky", minGap: 60e3, get: async () => [openskyToAc(await getJSON(via("https://opensky-network.org/api/states/all?lamin=36.4&lomin=-10.2&lamax=42.6&lomax=-6"), 15000))] },
 ];
 function openskyToAc(d) {
   // [icao24, callsign, país, t_pos, t_last, lon, lat, alt_baro(m), no_solo, vel(m/s), rumo, v_vert(m/s), …, alt_geo, squawk]

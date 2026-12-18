@@ -52,8 +52,10 @@ async function boot() {
   map = new ChunkMap($("#map"), S);
   fx = new Fx($("#fx"), S);
   banners = new Banners(S, openConcelho);
+  Object.defineProperty(S, "dbg", { value: { map, fx, banners }, enumerable: false });
   resize();
   fitView();
+  if (!DEMO) await live.detectProxy();
   minimap = new Minimap($("#minimap"), S, (x, y) => { S.cam.x = x; S.cam.y = y; camDirty = true; });
   buildLensBar();
   bindUI();
@@ -176,6 +178,7 @@ function flyTo(world, z) {
 }
 
 let vel = null;
+let hoverAt = null, doHover = null, miniT = 0;
 // O ciclo pede sempre o próximo quadro primeiro: um erro num quadro nunca pode parar o mapa.
 function loop(t) {
   requestAnimationFrame(loop);
@@ -198,14 +201,17 @@ function frame(t) {
   const fp = S.selectedPlane;
   if (fp?.follow && fp.last) { cam.x += (fp.last.wx - cam.x) * 0.08; cam.y += (fp.last.wy - cam.y) * 0.08; camDirty = true; }
 
+  const camMoved = camDirty;
   if (camDirty || map.pending) {
     const more = map.draw(cam);
     if (camDirty) banners.layout(cam, map.w, map.h);
     camDirty = false;
     if (more) map.pending = 1;
   }
+  if (hoverAt && doHover) { const h = hoverAt; hoverAt = null; doHover(h); }
   fx.draw(cam, t);
-  if (minimap && (t | 0) % 2 === 0) minimap.draw(cam, map.w, map.h);
+  // minimapa: só quando a câmara mexe, ou duas vezes por segundo (aviões, seleção)
+  if (minimap && (camMoved || t - miniT > 500)) { minimap.draw(cam, map.w, map.h); miniT = t; }
 }
 
 // ------------------------------------------------------------------ interação
@@ -249,6 +255,7 @@ function bindUI() {
     e.preventDefault();
     const r = stage.getBoundingClientRect();
     zoomAt(e.clientX - r.left, e.clientY - r.top, Math.exp(-e.deltaY * 0.0016));
+    hoverAt = [e.clientX - r.left, e.clientY - r.top];
     flight = null;
   }, { passive: false });
 
@@ -284,30 +291,39 @@ function bindUI() {
       if (lastMove) vel = { x: ((e.offsetX - lastMove.x) * 16) / Math.max(8, now - lastMove.t), y: ((e.offsetY - lastMove.y) * 16) / Math.max(8, now - lastMove.t) };
       lastMove = { x: e.offsetX, y: e.offsetY, t: now };
       camDirty = true;
-      tip.hidden = true;
+      hideTip();
       if (S.selectedPlane) S.selectedPlane.follow = false;
       return;
     }
-    // hover
-    const p = planeAtScreen(e.offsetX, e.offsetY);
+    // passar o rato: tratado uma vez por quadro (ratos de 1000 Hz geram muitos eventos)
+    hoverAt = [e.offsetX, e.offsetY];
+  });
+  let tipFor = null, tipH = 0, cursor = "";
+  const setCursor = (v) => { if (v !== cursor) { canvas.style.cursor = v; cursor = v; } };
+  const hideTip = () => { if (!tip.hidden) tip.hidden = true; tipFor = null; };
+  doHover = ([x, y]) => {
+    const p = planeAtScreen(x, y);
     if (p) {
       S.hoverCell = null;
-      tip.innerHTML = `<b>✈️ ${esc(p.flight || p.hex)}</b><br>${p.alt == null ? "" : Math.round(p.alt).toLocaleString("pt-PT") + " m · "}${Math.round((p.gs || 0) * 1.852)} km/h<br><span class="dim">${esc(p.type || "")} ${esc(p.reg || "")}</span>`;
-      placeTip(e);
-      canvas.style.cursor = "pointer";
+      if (tipFor !== p) {
+        tip.innerHTML = `<b>✈️ ${esc(p.flight || p.hex)}</b><br>${p.alt == null ? "" : Math.round(p.alt).toLocaleString("pt-PT") + " m · "}${Math.round((p.gs || 0) * 1.852)} km/h<br><span class="dim">${esc(p.type || "")} ${esc(p.reg || "")}</span>`;
+        tipFor = p; tip.hidden = false; tipH = tip.offsetHeight;
+      }
+      placeTip(x, y);
+      setCursor("pointer");
       return;
     }
-    canvas.style.cursor = "";
-    const c = cellAtScreen(e.offsetX, e.offsetY);
+    setCursor("");
+    const c = cellAtScreen(x, y);
     S.hoverCell = c;
-    if (!c) { tip.hidden = true; return; }
-    tip.innerHTML = tooltipHtml(S, c);
-    placeTip(e);
-  });
-  const placeTip = (e) => {
-    tip.hidden = false;
-    tip.style.left = Math.min(e.offsetX + 16, map.w - 280) + "px";
-    tip.style.top = Math.min(e.offsetY + 16, map.h - tip.offsetHeight - 10) + "px";
+    if (!c) { hideTip(); return; }
+    // o conteúdo só muda quando se muda de hexágono
+    if (tipFor !== c) { tip.innerHTML = tooltipHtml(S, c); tipFor = c; tip.hidden = false; tipH = tip.offsetHeight; }
+    placeTip(x, y);
+  };
+  const placeTip = (x, y) => {
+    if (tip.hidden) tip.hidden = false;
+    tip.style.transform = `translate(${Math.min(x + 16, map.w - 280)}px, ${Math.min(y + 16, map.h - tipH - 10)}px)`;
   };
   const end = (e) => {
     pointers.delete(e.pointerId);
@@ -321,7 +337,7 @@ function bindUI() {
   };
   canvas.addEventListener("pointerup", end);
   canvas.addEventListener("pointercancel", end);
-  canvas.addEventListener("pointerleave", () => { tip.hidden = true; S.hoverCell = null; });
+  canvas.addEventListener("pointerleave", () => { hoverAt = null; hideTip(); S.hoverCell = null; });
 
   // camadas
   document.querySelectorAll("#layers input[data-layer]").forEach((inp) => {
@@ -644,11 +660,15 @@ function updateStatus() {
   let txt = DEMO ? "⚠ MODO DEMONSTRAÇÃO — dados ao vivo fictícios · " : "";
   if (S.live.updated) txt += `Atualizado às ${new Date(S.live.updated).toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" })}`;
   if (!DEMO && S.live.planeSrc) txt += ` · aviões: ${S.live.planeSrc}`;
+  if (!DEMO && live.hasProxy()) txt += " · via servidor local";
   if (failed.length >= 5) txt += " · sem ligação às fontes (experimenta ?demo=1)";
   else if (failed.length) txt += ` · indisponível: ${failed.join(", ")} (passa o rato para ver porquê)`;
   status(txt);
   const why = Object.entries(S.live.errors).map(([k, m]) => `${names[k] || k}: ${m}`);
-  $("#status").title = why.join("\n");
+  const blocked = /bloqueio do navegador|HTTP 403/.test(why.join(" "));
+  $("#status").title = why.join("\n") + (blocked && !live.hasProxy()
+    ? "\n\nO navegador está a bloquear estas fontes. Abre o mapa com o servidor local, que faz os pedidos por ti:\n  python3 tools/servidor.py   (Windows: py tools\\servidor.py, ou duplo clique em iniciar-mapa.bat)"
+    : "");
   for (const w of why) if (!updateStatus.seen?.has(w)) { (updateStatus.seen ||= new Set()).add(w); console.warn("[fonte indisponível]", w); }
 }
 

@@ -53,6 +53,33 @@ export class Fx {
     this.canvas.height = Math.round(h * this.dpr);
   }
 
+  // tempo numa posição do mundo, com cache por quadrícula de 4 km (evita projeções por gota de chuva)
+  sampleWorld(wx, wy) {
+    const W = this.S.weather;
+    if (this.wFor !== W || this.wcache.size > 60000) { this.wcache = new Map(); this.wFor = W; } // novos dados = novo objeto
+    const key = Math.round(wx / 4) * 100000 + Math.round(wy / 4);
+    let f = this.wcache.get(key);
+    if (f !== undefined) return f;
+    f = null;
+    for (const r of this.S.regions) if (r.containsWorld(wx, wy)) { const [lon, lat] = r.worldToLonLat(wx, wy); f = W.sample(lon, lat); break; }
+    this.wcache.set(key, f);
+    return f;
+  }
+
+  // camada a meia resolução para nuvens e sombras (são difusas: não se nota, e custa 4× menos a pintar)
+  lowLayer() {
+    const sc = 0.5, w = Math.ceil(this.w * sc), h = Math.ceil(this.h * sc);
+    if (!this.low || this.low.width !== w || this.low.height !== h) {
+      this.low = document.createElement("canvas");
+      this.low.width = w; this.low.height = h;
+      this.lowCtx = this.low.getContext("2d");
+    }
+    const g = this.lowCtx;
+    g.setTransform(sc, 0, 0, sc, 0, 0);
+    g.clearRect(0, 0, this.w, this.h);
+    return g;
+  }
+
   toScreen(cam, wx, wy) { return [(wx - cam.x) * cam.z + this.w / 2, (wy - cam.y) * cam.z + this.h / 2]; }
 
   draw(cam, t) {
@@ -136,39 +163,48 @@ export class Fx {
         this.clouds.push({ reg, wx, wy, sz, v: (Math.random() * 3) | 0, life: 0, max: 25 + Math.random() * 25, a: 0.35 + f.cover / 200, fog: f.fog });
       }
     }
-    // mover, desenhar sombras e nuvens
+    // mover (o vento de cada nuvem só é relido de meio em meio segundo), desenhar sombras e nuvens
     const alive = [];
     for (const c of this.clouds) {
       c.life += dt;
       if (c.life > c.max) continue;
-      const [lon, lat] = c.reg.worldToLonLat(c.wx, c.wy);
-      const f = W.sample(lon, lat);
-      if (f) { c.wx += f.u * dt * c.reg.place.s; c.wy += f.v * dt * c.reg.place.s; }
+      if (!(c.nt > c.life)) {
+        const [lon, lat] = c.reg.worldToLonLat(c.wx, c.wy);
+        const f = W.sample(lon, lat);
+        c.u = f ? f.u * c.reg.place.s : 0; c.vv = f ? f.v * c.reg.place.s : 0;
+        c.nt = c.life + 0.4 + Math.random() * 0.2;
+      }
+      c.wx += c.u * dt; c.wy += c.vv * dt;
       if (!c.reg.containsWorld(c.wx, c.wy)) continue;
       alive.push(c);
     }
     this.clouds = alive;
     const fade = (c) => Math.min(1, c.life / 4, (c.max - c.life) / 4);
+    const g = this.lowLayer();
+    let drawn = 0;
     for (const c of this.clouds) {
       if (c.fog) continue;
       const [x, y] = this.toScreen(cam, c.wx + 5, c.wy + 7);
       const s = c.sz * cam.z * 1.6;
       if (x + s < 0 || y + s < 0 || x - s > this.w || y - s > this.h) continue;
-      ctx.globalAlpha = c.a * 0.22 * fade(c) * fadeZoom;
-      ctx.drawImage(SHADOWS[c.v], x - s / 2, y - s / 2, s, s);
+      g.globalAlpha = c.a * 0.22 * fade(c) * fadeZoom;
+      g.drawImage(SHADOWS[c.v], x - s / 2, y - s / 2, s, s);
+      drawn++;
     }
     for (const c of this.clouds) {
       const [x, y] = this.toScreen(cam, c.wx, c.wy);
       const s = c.sz * cam.z * 1.6;
       if (x + s < 0 || y + s < 0 || x - s > this.w || y - s > this.h) continue;
-      ctx.globalAlpha = (c.fog ? 0.35 : c.a) * fade(c) * fadeZoom;
-      ctx.drawImage(CLOUDS[c.v], x - s / 2, y - s / 2, s, s);
+      g.globalAlpha = (c.fog ? 0.35 : c.a) * fade(c) * fadeZoom;
+      g.drawImage(CLOUDS[c.v], x - s / 2, y - s / 2, s, s);
+      drawn++;
     }
-    ctx.globalAlpha = 1;
+    g.globalAlpha = 1;
+    if (drawn) ctx.drawImage(this.low, 0, 0, this.w, this.h);
 
     // chuva / neve em espaço de ecrã, onde há precipitação real
     const want = 700;
-    while (this.rain.length < want) this.rain.push({ x: Math.random() * this.w, y: Math.random() * this.h, l: 0.4 + Math.random() * 0.6 });
+    while (this.rain.length < want) this.rain.push({ x: Math.random() * this.w, y: Math.random() * this.h, l: 0.4 + Math.random() * 0.6, r: Math.random() * 1.2 });
     ctx.lineWidth = 1;
     ctx.strokeStyle = "rgba(200,220,255,0.55)";
     ctx.beginPath();
@@ -176,21 +212,20 @@ export class Fx {
     let storm = false;
     for (const d of this.rain) {
       d.y += (500 + d.l * 400) * dt; d.x -= 80 * dt;
-      if (d.y > this.h || d.x < 0) { d.y = -10 - Math.random() * 40; d.x = Math.random() * this.w * 1.1; }
-      const [wx, wy] = [(d.x - this.w / 2) / cam.z + cam.x, (d.y - this.h / 2) / cam.z + cam.y];
-      const reg = S.regions.find((r) => r.containsWorld(wx, wy));
-      if (!reg) continue;
-      const [lon, lat] = reg.worldToLonLat(wx, wy);
-      const f = W.sample(lon, lat);
-      if (!f || f.precip < 0.1) continue;
-      if (Math.random() * 1.2 > f.precip) continue;
+      if (d.y > this.h || d.x < 0) { d.y = -10 - Math.random() * 40; d.x = Math.random() * this.w * 1.1; d.r = Math.random() * 1.2; }
+      const f = this.sampleWorld((d.x - this.w / 2) / cam.z + cam.x, (d.y - this.h / 2) / cam.z + cam.y);
+      if (!f || f.precip < 0.1 || d.r > f.precip) continue;
       if (f.storm) storm = true;
       if (f.snow) { snow.push(d); continue; }
       ctx.moveTo(d.x, d.y); ctx.lineTo(d.x - 4 * d.l, d.y + 12 * d.l);
     }
     ctx.globalAlpha = fadeZoom; ctx.stroke();
-    ctx.fillStyle = "rgba(255,255,255,0.85)";
-    for (const d of snow) { ctx.beginPath(); ctx.arc(d.x, d.y, 1.6 * d.l, 0, 7); ctx.fill(); }
+    if (snow.length) {
+      ctx.fillStyle = "rgba(255,255,255,0.85)";
+      ctx.beginPath();
+      for (const d of snow) { ctx.moveTo(d.x + 1.6 * d.l, d.y); ctx.arc(d.x, d.y, 1.6 * d.l, 0, 7); }
+      ctx.fill();
+    }
     // relâmpagos onde há trovoada
     if (storm && Math.random() < dt * 0.25) this.flash = 1;
     if (this.flash > 0) {

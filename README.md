@@ -12,7 +12,19 @@ sozinhas. O ciclo dia/noite segue o sol real.
 
 ## Como abrir
 
-É uma página estática, mas tem de ser servida por HTTP (não abre com `file://`):
+**Recomendado — com o servidor local** (só precisa do Python 3, sem instalar nada):
+
+```bash
+python3 tools/servidor.py          # Windows: py tools\servidor.py, ou duplo clique em iniciar-mapa.bat
+# abre sozinho http://localhost:8000
+```
+
+O servidor serve o mapa e faz por ti os pedidos às fontes que o navegador bloqueia quando é a página a pedi-los
+(incêndios do fogos.pt e aviões do adsb.lol, airplanes.live e OpenSky: CORS, filtros de anúncios ou recusa de pedidos
+de navegador, como o `HTTP 403` do airplanes.live). Só aceita ligações do próprio computador e só reencaminha
+para esses quatro serviços. A barra inferior diz «via servidor local» quando está ativo.
+
+Também funciona como página estática simples (sem o proxy, algumas fontes podem ficar indisponíveis):
 
 ```bash
 python3 -m http.server 8000
@@ -68,8 +80,18 @@ Settings → Pages → *Deploy from a branch* → escolher o ramo e a pasta `/ (
 
 Cada fonte ao vivo é independente: se uma falhar, as outras continuam e a barra inferior diz o que está indisponível
 (passar o rato por cima mostra o motivo; também fica na consola do navegador, F12).
-Os pedidos são feitos diretamente pelo navegador; se alguma fonte bloquear pedidos de outros sites (CORS), essa
-camada aparece como indisponível.
+Sem o servidor local os pedidos são feitos diretamente pelo navegador; se alguma fonte bloquear pedidos de outros
+sites (CORS), essa camada aparece como indisponível e a dica da barra inferior sugere usar `tools/servidor.py`.
+No GitHub Pages não há proxy: incêndios e aviões dependem de o navegador conseguir falar com essas fontes.
+
+## Desempenho
+
+- O mapa é desenhado em blocos guardados em cache; um bloco novo é desenhado **aos bocados ao longo de vários
+  quadros**, para o arrasto e o zoom nunca pararem (enquanto isso mostra-se a versão anterior ou a de menor detalhe).
+- O detalhe de cada hexágono (árvores, casas, campos) vem de **sprites** pré-desenhados por tipo de terreno e zoom.
+- Quando o ecrã está pronto, os blocos à volta são preparados em tempo livre.
+- Nuvens e sombras são pintadas a meia resolução; a chuva consulta uma cache de tempo por quadrícula de 4 km.
+- Os estandartes só tocam no DOM quando mudam; a dica do rato só é refeita ao mudar de hexágono.
 
 ## Regenerar os dados
 
@@ -95,7 +117,8 @@ js/art.js               arte procedimental dos hexágonos (árvores, casas, camp
 js/chunks.js            desenho em blocos com vários níveis de detalhe, fronteiras, rios e estradas
 js/fx.js                animações: dia/noite, luzes, nuvens, chuva, neve, relâmpagos, incêndios, sismos, aviões
 js/lenses.js            lentes (política, população, relevo, temperatura, turismo, comércio)
-js/live.js              fontes ao vivo + modo demonstração
+js/live.js              fontes ao vivo + modo demonstração (usa o proxy local quando existe)
+tools/servidor.py       servidor local com proxy para incêndios e aviões (só biblioteca padrão)
 js/ui.js                estandartes, dicas, painel do concelho, minimapa, pesquisa
 data/map.json           grelha (terreno, ocupação, altitude, concelho, recursos)
 data/concelhos.json     308 concelhos: sede, população, área, estatísticas, títulos

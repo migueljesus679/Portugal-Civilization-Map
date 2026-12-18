@@ -1,10 +1,37 @@
 // Renderização do mapa em blocos (chunks) com cache e níveis de detalhe.
 // Cada bloco cobre C×C píxeis num nível de escala 2^k px/km e é desenhado uma vez.
 import { VX, VY, neighbor } from "./geo.js";
-import { baseColor, paintBase, paintBevel, paintBeach, paintDetail, paintResource, paintCity, hexPath, DISTRICT_COLORS, rgb } from "./art.js";
+import { baseColor, paintBase, paintBevel, paintBeach, paintDetail, paintResource, paintCity, hexPath, DISTRICT_COLORS, rgb, detailKey, protoCell } from "./art.js";
 
 const C = 256; // tamanho do bloco em px CSS
-const MIN_K = -2, MAX_K = 6;
+const MIN_K = 0, MAX_K = 6; // abaixo de 1 px/km reaproveita os blocos de nível 0 (desenhar o país num só bloco era lento)
+const SPRITE_MAX_R = 34;    // acima disto há poucas células por bloco: desenha-se diretamente
+
+// cache de sprites por tamanho de hexágono (R em px) e densidade de píxeis
+const spriteSets = new Map();
+function spriteFor(cell, R, tier, dpr) {
+  const setKey = R.toFixed(3) + "@" + dpr;
+  let set = spriteSets.get(setKey);
+  if (!set) {
+    set = new Map();
+    spriteSets.set(setKey, set);
+    if (spriteSets.size > 10) spriteSets.delete(spriteSets.keys().next().value);
+  }
+  const key = detailKey(cell, tier);
+  let sp = set.get(key);
+  if (!sp) {
+    const half = Math.ceil(R * 1.5) + 2; // margem para copas, casas e picos que saem do hexágono
+    const cv = document.createElement("canvas");
+    cv.width = cv.height = Math.ceil(half * 2 * dpr);
+    const g = cv.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    paintDetail(g, protoCell(cell), half, half, R, tier);
+    if (R >= 7) paintBevel(g, half, half, R, cell.water);
+    sp = { cv, half };
+    set.set(key, sp);
+  }
+  return sp;
+}
 const reported = new Set();
 export function reportOnce(what, e) {
   const k = what + ":" + (e?.message || e);
@@ -51,9 +78,8 @@ export class ChunkMap {
     const [wx1, wy1] = [cam.x + this.w / 2 / cam.z, cam.y + this.h / 2 / cam.z];
     const ix0 = Math.floor(wx0 / cw), ix1 = Math.floor(wx1 / cw), iy0 = Math.floor(wy0 / cw), iy1 = Math.floor(wy1 / cw);
     const todo = [];
-    let missing = 0;
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
+    ctx.imageSmoothingQuality = "low"; // blocos são reduzidos no máximo 1,8×: bilinear chega e é mais barato
     for (let iy = iy0; iy <= iy1; iy++) {
       for (let ix = ix0; ix <= ix1; ix++) {
         if (!this.chunkHasContent(ix * cw, iy * cw, (ix + 1) * cw, (iy + 1) * cw)) continue;
@@ -67,27 +93,53 @@ export class ChunkMap {
           const old = this.cache.get(this.latest.get(`${k}:${ix}:${iy}`));
           if (old) { ctx.drawImage(old.cv, sx0, sy0, sx1 - sx0, sy1 - sy0); old.t = t0; }
           else this.drawFallback(k, ix, iy, cw, sx0, sy0, sx1 - sx0, sy1 - sy0);
-          missing++;
           continue;
         }
         ch.t = t0;
         ctx.drawImage(ch.cv, sx0, sy0, sx1 - sx0, sy1 - sy0);
       }
     }
-    // desenhar blocos em falta, os mais próximos do centro primeiro, dentro do orçamento
     todo.sort((a, b) => a.d - b.d);
-    for (const t of todo) {
-      if (performance.now() - t0 > budgetMs) break;
-      const ch = this.renderChunk(t.k, t.ix, t.iy);
-      this.store(t.key, `${t.k}:${t.ix}:${t.iy}`, ch);
-      missing--;
-      const sx0 = Math.round((t.ix * cw - cam.x) * cam.z + this.w / 2), sx1 = Math.round(((t.ix + 1) * cw - cam.x) * cam.z + this.w / 2);
-      const sy0 = Math.round((t.iy * cw - cam.y) * cam.z + this.h / 2), sy1 = Math.round(((t.iy + 1) * cw - cam.y) * cam.z + this.h / 2);
-      ctx.drawImage(ch.cv, sx0, sy0, sx1 - sx0, sy1 - sy0);
+    // Os blocos em falta desenham-se aos bocados (geradores retomados de quadro em quadro):
+    // nenhum quadro fica bloqueado à espera de um bloco inteiro.
+    let queue = todo, prefetch = false;
+    if (!todo.length) {
+      // tempo livre: preparar os blocos à volta do ecrã, para o arrasto encontrar tudo pronto
+      queue = [];
+      for (let iy = iy0 - 1; iy <= iy1 + 1; iy++) for (let ix = ix0 - 1; ix <= ix1 + 1; ix++) {
+        if (ix >= ix0 && ix <= ix1 && iy >= iy0 && iy <= iy1) continue;
+        if (!this.chunkHasContent(ix * cw, iy * cw, (ix + 1) * cw, (iy + 1) * cw)) continue;
+        const key = `${k}:${ix}:${iy}:${this.version}`;
+        if (!this.cache.has(key)) queue.push({ k, ix, iy, key, d: Math.hypot((ix + 0.5) * cw - cam.x, (iy + 0.5) * cw - cam.y) });
+      }
+      queue.sort((a, b) => a.d - b.d);
+      prefetch = true;
+    }
+    const job0 = this.job;
+    if (job0 && (job0.v !== this.version || (queue.length && !queue.some((q) => q.key === job0.key)))) this.job = null;
+    const limit = prefetch ? Math.min(budgetMs, 4) : budgetMs;
+    let left = queue.length;
+    while (performance.now() - t0 < limit) {
+      if (!this.job) {
+        const t = queue.find((q) => !this.cache.has(q.key));
+        if (!t) break;
+        this.job = { ...t, v: this.version, gen: this.chunkSteps(t.k, t.ix, t.iy) };
+      }
+      const r = this.job.gen.next();
+      if (!r.done) continue;
+      const t = this.job;
+      this.job = null;
+      this.store(t.key, `${t.k}:${t.ix}:${t.iy}`, r.value);
+      left--;
+      if (!prefetch) {
+        const sx0 = Math.round((t.ix * cw - cam.x) * cam.z + this.w / 2), sx1 = Math.round(((t.ix + 1) * cw - cam.x) * cam.z + this.w / 2);
+        const sy0 = Math.round((t.iy * cw - cam.y) * cam.z + this.h / 2), sy1 = Math.round(((t.iy + 1) * cw - cam.y) * cam.z + this.h / 2);
+        ctx.drawImage(r.value.cv, sx0, sy0, sx1 - sx0, sy1 - sy0);
+      }
     }
     this.drawInsetFrames(cam, true);
-    this.pending = missing;
-    return missing > 0;
+    this.pending = Math.max(0, left);
+    return left > 0;
   }
 
   drawFallback(k, ix, iy, cw, sx, sy, sw, sh) {
@@ -158,7 +210,15 @@ export class ChunkMap {
   }
 
   // ------------------------------------------------------------------ desenho de um bloco
+  // Versão síncrona (testes e medições): esgota o gerador de uma vez.
   renderChunk(k, ix, iy) {
+    const g = this.chunkSteps(k, ix, iy);
+    for (;;) { const r = g.next(); if (r.done) return r.value; }
+  }
+
+  // Gerador: desenha o bloco por fases e cede (yield) entre elas e a cada ~180 células,
+  // para o trabalho poder ser repartido por vários quadros.
+  *chunkSteps(k, ix, iy) {
     const p = 2 ** k, cw = C / p;
     const x0 = ix * cw, y0 = iy * cw, x1 = x0 + cw, y1 = y0 + cw;
     const cv = document.createElement("canvas");
@@ -178,14 +238,40 @@ export class ChunkMap {
       const tier = R < 5 ? 0 : R < 13 ? 1 : 2;
       const lens = S.lens && S.lens.color ? S.lens : null;
 
-      // 1) base
-      for (const c of cells) paintBase(ctx, c, X(c.wx), Y(c.wy), R, baseColor(c));
-      if (R >= 4) for (const c of cells) if (!c.water && c.coastMask) paintBeach(ctx, c, X(c.wx), Y(c.wy), R);
-      // 2) detalhe
-      if (tier >= 1 && !lens) {
-        for (const c of cells) if (!c.foreign || tier === 2) paintDetail(ctx, c, X(c.wx), Y(c.wy), R, tier);
+      // 1) base: células agrupadas por cor (quantizada), um preenchimento por grupo
+      const q = R < 5 ? 3 : 2;
+      const groups = new Map();
+      for (const c of cells) {
+        const col = baseColor(c);
+        const key = ((col[0] >> q) << 16) | ((col[1] >> q) << 8) | (col[2] >> q);
+        let g = groups.get(key);
+        if (!g) groups.set(key, (g = { col, cells: [] }));
+        g.cells.push(c);
       }
-      if (R >= 7) for (const c of cells) paintBevel(ctx, X(c.wx), Y(c.wy), R, c.water);
+      for (const g of groups.values()) {
+        ctx.beginPath();
+        for (const c of g.cells) hexPath(ctx, X(c.wx), Y(c.wy), R * 1.015);
+        ctx.fillStyle = rgb(g.col);
+        ctx.fill();
+      }
+      yield;
+      if (R >= 4) for (const c of cells) if (!c.water && c.coastMask) paintBeach(ctx, c, X(c.wx), Y(c.wy), R);
+      // 2) detalhe (+ bisel), a partir de sprites
+      const dpr = this.dpr;
+      const snap = (v) => Math.round(v * dpr) / dpr;
+      const step = R > SPRITE_MAX_R ? 12 : tier === 0 ? 4000 : 180;
+      let n = 0;
+      for (const c of cells) {
+        if (++n % step === 0) yield;
+        const detail = tier >= 1 && !lens && (!c.foreign || tier === 2);
+        if (detail && R <= SPRITE_MAX_R) {
+          const sp = spriteFor(c, R, tier, dpr);
+          ctx.drawImage(sp.cv, snap(X(c.wx) - sp.half), snap(Y(c.wy) - sp.half), sp.half * 2, sp.half * 2);
+        } else {
+          if (detail) paintDetail(ctx, c, X(c.wx), Y(c.wy), R, tier);
+          if (R >= 7) paintBevel(ctx, X(c.wx), Y(c.wy), R, c.water);
+        }
+      }
       if (L.grid && R >= 5) {
         ctx.beginPath();
         for (const c of cells) hexPath(ctx, X(c.wx), Y(c.wy), R);
@@ -193,8 +279,10 @@ export class ChunkMap {
         ctx.lineWidth = 1;
         ctx.stroke();
       }
+      yield;
       // 3) vetores: rios, estradas, ferrovia
       this.drawVectors(ctx, reg, x0, y0, x1, y1, p, X, Y);
+      yield;
       // 4) lente
       if (lens) {
         for (const c of cells) {
@@ -220,8 +308,10 @@ export class ChunkMap {
           }
         }
       }
+      yield;
       // 7) fronteiras
       if (L.borders) this.drawBorders(ctx, reg, cells, X, Y, R, p);
+      yield;
       // 8) recursos
       if (L.resources && R >= 4) {
         for (const c of cells) {

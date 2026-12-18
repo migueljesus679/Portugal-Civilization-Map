@@ -33,7 +33,7 @@ export class Banners {
       `<div class="bwx"></div><div class="bwarn"></div></div>` +
       `<div class="bstats">${STAT_ICONS.map(([k, ic, t]) => `<span title="${t}">${ic}${fmtK(c.s?.[k] || 0)}</span>`).join("")}</div>`;
     e.addEventListener("click", (ev) => { ev.stopPropagation(); this.onClick(c); });
-    e.style.display = "none";
+    e.style.display = "none"; e._hid = true;
     this.box.appendChild(e);
     this.els.set(c, e);
     c.textW = 46 + c.name.length * 8.2;
@@ -42,7 +42,7 @@ export class Banners {
   }
   layout(cam, w, h) {
     const S = this.S;
-    if (!S.layers.banners) { for (const e of this.els.values()) e.style.display = "none"; return; }
+    if (!S.layers.banners) { for (const e of this.els.values()) if (e._hid !== true) { e.style.display = "none"; e._hid = true; } return; }
     const z = cam.z;
     const minPop = z < 0.8 ? Infinity : z < 1.6 ? 90000 : z < 3 ? 35000 : z < 5 ? 15000 : z < 9 ? 5000 : 0;
     const placed = [];
@@ -65,14 +65,20 @@ export class Banners {
       if (placed.some((p) => !(r[2] < p[0] || r[0] > p[2] || r[3] < p[1] || r[1] > p[3]))) continue;
       placed.push(r);
       const e = this.el(c);
-      e.style.display = "";
-      e.style.transform = `translate(${Math.round(x)}px, ${Math.round(y - off)}px) translate(-50%, -100%)`;
-      e.classList.toggle("detail", detail);
-      e.classList.toggle("tagged", tag);
-      e.classList.toggle("selected", S.selection?.conc === c);
+      // só se escreve no DOM o que mudou (cada escrita pode obrigar o navegador a recalcular estilos)
+      if (e._hid !== false) { e.style.display = ""; e._hid = false; }
+      const tx = Math.round(x), ty = Math.round(y - off);
+      if (tx !== e._x || ty !== e._y) { e.style.transform = `translate(${tx}px, ${ty}px) translate(-50%, -100%)`; e._x = tx; e._y = ty; }
+      const cls = (detail ? 1 : 0) | (tag ? 2 : 0) | (S.selection?.conc === c ? 4 : 0);
+      if (cls !== e._cls) {
+        e.classList.toggle("detail", detail);
+        e.classList.toggle("tagged", tag);
+        e.classList.toggle("selected", !!(cls & 4));
+        e._cls = cls;
+      }
       shown.add(c);
     }
-    for (const [c, e] of this.els) if (!shown.has(c)) e.style.display = "none";
+    for (const [c, e] of this.els) if (!shown.has(c) && e._hid !== true) { e.style.display = "none"; e._hid = true; }
   }
   updateLive() {
     const S = this.S;
