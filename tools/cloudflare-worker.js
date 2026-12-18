@@ -23,7 +23,9 @@ const PERMITIDOS = {
 export default {
   async fetch(request, env, ctx) {
     const origem = request.headers.get("Origin") || "";
-    const lista = (env.ORIGENS || "").split(",").map((s) => s.trim().replace(/\/$/, "")).filter(Boolean);
+    // o navegador só envia «https://dominio» (sem caminho): aceita-se também a morada completa do site
+    const soOrigem = (s) => { try { return new URL(s).origin; } catch (e) { return s; } };
+    const lista = (env.ORIGENS || "").split(",").map((s) => soOrigem(s.trim())).filter(Boolean);
     const autorizada = !lista.length || !origem || lista.includes(origem);
     const cors = {
       "Access-Control-Allow-Origin": lista.length ? (autorizada && origem ? origem : lista[0]) : "*",
