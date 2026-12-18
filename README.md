@@ -27,8 +27,14 @@ Settings → Pages → *Deploy from a branch* → escolher o ramo e a pasta `/ (
 
 ## O que se pode fazer
 
-- **Explorar**: arrastar, roda do rato ou dois dedos para zoom (do país inteiro até cada hexágono), setas do teclado,
-  `+` / `-`, `0` repõe a vista. O minimapa (canto inferior direito) também se pode arrastar.
+- **Explorar**: arrastar, roda do rato ou dois dedos para zoom (do país inteiro até cada hexágono), duplo clique para
+  aproximar (Shift + duplo clique afasta), setas do teclado, `+` / `-`, `0` repõe a vista. O minimapa (canto inferior
+  direito) também se pode arrastar. `F` ou o botão ⛶ põem em ecrã inteiro.
+- **Distritos** (botão 🗺️ ou tecla `D`): o mapa voa até ao distrito, escurece o resto do país e mostra todos os seus
+  concelhos. O painel do distrito tem população, área, tempo agora em todos os concelhos (mínima e máxima), previsão
+  e qualidade do ar na capital, avisos, incêndios e sismos, a lista de concelhos (clicar visita cada um), serviços,
+  território, recursos e rendimentos. `[` e `]` (ou PgUp / PgDn) passam ao distrito anterior / seguinte; `Esc` volta
+  do concelho ao distrito e depois ao país.
 - **Hexágonos**: passar o rato mostra o terreno, a altitude, o concelho, o tempo naquele sítio e os rendimentos
   (🌾 comida, ⚙️ produção, 💰 ouro, 🔬 ciência, 🎭 cultura), calculados a partir do que lá existe de facto.
 - **Concelhos**: os 308 concelhos têm estandarte com população, tempo atual e avisos; com mais zoom aparecem as
@@ -41,7 +47,7 @@ Settings → Pages → *Deploy from a branch* → escolher o ramo e a pasta `/ (
 - **Camadas**: estandartes, rios, ferrovia, autoestradas, grelha, recursos, nuvens e chuva, dia/noite, aviões,
   incêndios, sismos, avisos IPMA, fronteiras e névoa sobre Espanha — cada uma liga e desliga.
 - **Aviões**: os voos sobre Portugal movem-se em tempo real; clicar num avião segue-o.
-- **Pesquisa** (`/`): concelhos e monumentos Património Mundial, com voo até lá.
+- **Pesquisa** (`/`): distritos, concelhos e monumentos Património Mundial, com voo até lá.
 - **Notícias do Reino**: incêndios, avisos e sismos recentes; clicar leva ao local.
 
 ## O que é real e de onde vem
@@ -57,10 +63,11 @@ Settings → Pages → *Deploy from a branch* → escolher o ramo e a pasta `/ (
 | Avisos meteorológicos | [IPMA](https://api.ipma.pt/) | 5 min |
 | Sismos (últimas 48 h) | IPMA (recurso: USGS) | 5 min |
 | Incêndios ativos | [fogos.pt](https://fogos.pt/) (dados ANEPC) | 5 min |
-| Aviões | [adsb.lol](https://adsb.lol/) (recurso: airplanes.live) | 15 s |
+| Aviões | [adsb.lol](https://adsb.lol/) (recursos: airplanes.live, [OpenSky](https://opensky-network.org/)) | 15 s (OpenSky: 1 min) |
 | Dia e noite | posição real do sol, calculada no navegador | contínuo |
 
-Cada fonte ao vivo é independente: se uma falhar, as outras continuam e a barra inferior diz o que está indisponível.
+Cada fonte ao vivo é independente: se uma falhar, as outras continuam e a barra inferior diz o que está indisponível
+(passar o rato por cima mostra o motivo; também fica na consola do navegador, F12).
 Os pedidos são feitos diretamente pelo navegador; se alguma fonte bloquear pedidos de outros sites (CORS), essa
 camada aparece como indisponível.
 

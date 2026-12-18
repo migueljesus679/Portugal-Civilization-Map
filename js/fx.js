@@ -1,5 +1,6 @@
 // Camada animada: dia/noite, luzes das cidades, nuvens e chuva reais, incêndios, sismos, aviões, seleção.
 import { VX, VY, sunAltitude, neighbor } from "./geo.js";
+import { reportOnce } from "./chunks.js";
 
 function sprite(size, draw) {
   const c = document.createElement("canvas");
@@ -46,6 +47,7 @@ export class Fx {
   }
 
   resize(w, h) {
+    this.dpr = Math.min(2, window.devicePixelRatio || 1);
     this.w = w; this.h = h;
     this.canvas.width = Math.round(w * this.dpr);
     this.canvas.height = Math.round(h * this.dpr);
@@ -60,14 +62,21 @@ export class Fx {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, this.w, this.h);
     const L = S.layers;
+    // cada camada é independente: um erro numa (dados ao vivo inesperados) não apaga as outras
+    const run = (name, fn) => {
+      try { fn(); } catch (e) { reportOnce(name, e); }
+      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over"; ctx.setLineDash([]);
+    };
     // nuvens antes da noite, para escurecerem com ela; luzes, fogos e aviões por cima
-    if (L.weatherfx && S.weather?.ready) this.drawWeather(cam, t, dt);
-    if (L.daynight) this.drawNight(cam);
-    if (L.selection !== false) this.drawSelection(cam, t);
-    if (L.fires) this.drawFires(cam, t, dt);
-    if (L.quakes) this.drawQuakes(cam, t);
-    if (L.planes) this.drawPlanes(cam, t);
-    this.drawHover(cam);
+    if (L.weatherfx && S.weather?.ready) run("nuvens", () => this.drawWeather(cam, t, dt));
+    if (L.daynight) run("dia/noite", () => this.drawNight(cam));
+    if (S.focus) run("foco", () => this.drawFocus(cam, t));
+    if (L.selection !== false) run("seleção", () => this.drawSelection(cam, t));
+    if (L.fires) run("incêndios", () => this.drawFires(cam, t, dt));
+    if (L.quakes) run("sismos", () => this.drawQuakes(cam, t));
+    if (L.planes) run("aviões", () => this.drawPlanes(cam, t));
+    run("cursor", () => this.drawHover(cam));
   }
 
   // ------------------------------------------------------------------ dia / noite
@@ -242,12 +251,13 @@ export class Fx {
       if (x < -120 || y < -120 || x > this.w + 120 || y > this.h + 120) continue;
       const ageH = (Date.now() - q.time) / 3.6e6;
       const fresh = Math.max(0.25, 1 - ageH / 48);
-      const base = (3 + q.mag * 3) * Math.max(0.7, Math.min(2.2, Math.sqrt(cam.z)));
+      const mag = Math.max(0, q.mag || 0);
+      const base = (3 + mag * 3) * Math.max(0.7, Math.min(2.2, Math.sqrt(cam.z)));
       for (let k = 0; k < 3; k++) {
         const p = (t / 2200 + k / 3 + q.phase) % 1;
         ctx.beginPath();
         ctx.arc(x, y, base * (0.4 + p * 1.6), 0, 7);
-        ctx.strokeStyle = `rgba(255,${Math.round(200 - q.mag * 25)},80,${(1 - p) * 0.85 * fresh})`;
+        ctx.strokeStyle = `rgba(255,${Math.round(200 - mag * 25)},80,${(1 - p) * 0.85 * fresh})`;
         ctx.lineWidth = 2;
         ctx.stroke();
       }
@@ -316,6 +326,34 @@ export class Fx {
   }
 
   // ------------------------------------------------------------------ seleção e hover
+  ringPath(cam, rings) {
+    const { ctx } = this;
+    for (const r of rings) {
+      ctx.moveTo((r[0] - cam.x) * cam.z + this.w / 2, (r[1] - cam.y) * cam.z + this.h / 2);
+      for (let i = 2; i < r.length; i += 2) ctx.lineTo((r[i] - cam.x) * cam.z + this.w / 2, (r[i + 1] - cam.y) * cam.z + this.h / 2);
+      ctx.closePath();
+    }
+  }
+
+  // foco num distrito: escurece o resto do mapa e contorna o distrito com a sua cor
+  drawFocus(cam, t) {
+    const f = this.S.focus;
+    if (!f?.rings?.length) return;
+    const { ctx } = this;
+    const k = Math.min(1, (performance.now() - (f.t0 || 0)) / 600);
+    ctx.beginPath();
+    ctx.rect(-20, -20, this.w + 40, this.h + 40);
+    this.ringPath(cam, f.rings);
+    ctx.fillStyle = `rgba(5,9,18,${0.55 * k})`;
+    ctx.fill("evenodd");
+    ctx.beginPath();
+    this.ringPath(cam, f.rings);
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = "rgba(0,0,0,0.55)"; ctx.lineWidth = 6; ctx.stroke();
+    ctx.strokeStyle = f.color; ctx.globalAlpha = 0.75 + 0.25 * Math.sin(t / 500); ctx.lineWidth = 3; ctx.stroke();
+    ctx.globalAlpha = 1; ctx.lineJoin = "miter";
+  }
+
   drawSelection(cam, t) {
     const sel = this.S.selection;
     if (!sel || !sel.segs) return;
@@ -350,19 +388,43 @@ export class Fx {
 }
 
 // contorno de um concelho (segmentos no mundo) para destacar a seleção
-export function outlineOf(regions, conc) {
+// Arestas de fronteira do conjunto de células que satisfazem pred (orientadas, como os lados de cada hexágono).
+export function boundarySegs(regions, pred) {
   const segs = [];
   for (const reg of regions) {
     for (const c of reg.list) {
-      if (c.concelho !== conc || !c.territory) continue;
+      if (!pred(c)) continue;
       for (let i = 0; i < 6; i++) {
         const [nc, nr] = neighbor(c.c, c.r, i);
         const n = reg.get(nc, nr);
-        if (n && n.concelho === conc && n.territory) continue;
+        if (n && pred(n)) continue;
         const R = reg.wR, a = i, b = (i + 1) % 6;
         segs.push([c.wx + VX[a] * R, c.wy + VY[a] * R, c.wx + VX[b] * R, c.wy + VY[b] * R]);
       }
     }
   }
   return segs;
+}
+export const outlineOf = (regions, conc) => boundarySegs(regions, (c) => c.concelho === conc && c.territory);
+
+// Junta as arestas em anéis fechados (para preencher "tudo menos o distrito" com evenodd).
+export function chainRings(segs) {
+  const key = (x, y) => Math.round(x * 100) + "," + Math.round(y * 100);
+  const from = new Map();
+  segs.forEach((s, i) => { const k = key(s[0], s[1]); if (!from.has(k)) from.set(k, []); from.get(k).push(i); });
+  const used = new Uint8Array(segs.length);
+  const rings = [];
+  for (let i = 0; i < segs.length; i++) {
+    if (used[i]) continue;
+    const ring = [segs[i][0], segs[i][1]];
+    let j = i;
+    for (let guard = 0; guard <= segs.length && j != null && !used[j]; guard++) {
+      used[j] = 1;
+      const s = segs[j];
+      ring.push(s[2], s[3]);
+      j = (from.get(key(s[2], s[3])) || []).find((m) => !used[m]);
+    }
+    if (ring.length >= 6) rings.push(Float32Array.from(ring));
+  }
+  return rings;
 }

@@ -1,9 +1,10 @@
 import { Region, sunTimes } from "./geo.js";
-import { ChunkMap, prepareVectors } from "./chunks.js";
-import { Fx, outlineOf } from "./fx.js";
+import { ChunkMap, prepareVectors, reportOnce } from "./chunks.js";
+import { Fx, outlineOf, boundarySegs, chainRings } from "./fx.js";
+import { DISTRICT_COLORS } from "./art.js";
 import { LENSES } from "./lenses.js";
 import * as live from "./live.js";
-import { Banners, Minimap, bindSearch, concelhoHtml, fillConcelhoLive, planeHtml, tooltipHtml, eventsList, toast, esc } from "./ui.js";
+import { Banners, Minimap, bindSearch, concelhoHtml, fillConcelhoLive, planeHtml, tooltipHtml, eventsList, toast, esc, districtHtml, districtMenuHtml } from "./ui.js";
 
 const $ = (s) => document.querySelector(s);
 const params = new URLSearchParams(location.search);
@@ -57,7 +58,8 @@ async function boot() {
   buildLensBar();
   bindUI();
   bindSearch(S, (it) => {
-    if (it.c) openConcelho(it.c);
+    if (it.d) openDistrict(it.d);
+    else if (it.c) openConcelho(it.c);
     else if (it.w) flyTo(it.w.world, 8);
   });
   requestAnimationFrame(loop);
@@ -95,6 +97,27 @@ function enrich(mapData) {
     c.world = cell ? [cell.wx, cell.wy] : worldOf(c.lon, c.lat);
   }
   S.concelhosByPriority = [...S.concelhos].sort((a, b) => (b.isCapital - a.isCapital) || b.pop - a.pop);
+  // distritos: concelhos, células, limites e estatísticas somadas
+  S.concelhos.forEach((c, i) => (c.idx = i));
+  for (const d of S.districts) Object.assign(d, { concelhos: [], cells: [], area: 0, s: {}, bounds: { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity } });
+  for (const c of byPop) {
+    const d = c.district;
+    if (!d) continue;
+    d.concelhos.push(c);
+    d.area += c.area;
+    for (const [k, v] of Object.entries(c.s || {})) if (typeof v === "number") d.s[k] = k === "hmax" ? Math.max(d.s[k] || 0, v) : (d.s[k] || 0) + v;
+  }
+  for (const reg of S.regions) for (const cell of reg.list) {
+    const d = cell.territory && cell.district;
+    if (!d) continue;
+    d.cells.push(cell);
+    const b = d.bounds, R = reg.wR;
+    b.x0 = Math.min(b.x0, cell.wx - R); b.x1 = Math.max(b.x1, cell.wx + R);
+    b.y0 = Math.min(b.y0, cell.wy - R); b.y1 = Math.max(b.y1, cell.wy + R);
+  }
+  for (const d of S.districts) {
+    d.capital = d.concelhos.find((c) => c.tags.includes("Capital") || c.tags.includes("Capital regional") || c.tags.includes("Capital de distrito")) || d.concelhos[0];
+  }
   S.wonders = mapData.wonders.map((w) => {
     const cell = cellAt(w.lon, w.lat);
     return { ...w, world: worldOf(w.lon, w.lat), conc: cell?.concelho || null };
@@ -125,6 +148,17 @@ function fitView() {
   camDirty = true;
 }
 
+// Enquadra um retângulo do mundo, deixando espaço para os painéis
+function fitBounds(b, maxZ = 14) {
+  const wide = map.w > 900;
+  const padL = wide ? 95 : 12, padR = wide ? 400 : 12, padT = wide ? 24 : 70, padB = wide ? 24 : map.h * 0.5;
+  const aw = Math.max(120, map.w - padL - padR), ah = Math.max(120, map.h - padT - padB);
+  const z = Math.max(0.45, Math.min(maxZ, aw / (b.x1 - b.x0), ah / (b.y1 - b.y0)));
+  const to = { x: (b.x0 + b.x1) / 2 + (padR - padL) / 2 / z, y: (b.y0 + b.y1) / 2 + (padB - padT) / 2 / z, z };
+  flight = { from: { ...S.cam }, to, t0: performance.now(), dur: 1100 };
+  vel = null;
+}
+
 function zoomAt(sx, sy, k) {
   const cam = S.cam;
   const wx = (sx - map.w / 2) / cam.z + cam.x, wy = (sy - map.h / 2) / cam.z + cam.y;
@@ -142,7 +176,12 @@ function flyTo(world, z) {
 }
 
 let vel = null;
+// O ciclo pede sempre o próximo quadro primeiro: um erro num quadro nunca pode parar o mapa.
 function loop(t) {
+  requestAnimationFrame(loop);
+  try { frame(t); } catch (e) { reportOnce("quadro", e); }
+}
+function frame(t) {
   const cam = S.cam;
   if (flight) {
     const p = Math.min(1, (t - flight.t0) / flight.dur), e = p < 0.5 ? 4 * p ** 3 : 1 - (-2 * p + 2) ** 3 / 2;
@@ -167,7 +206,6 @@ function loop(t) {
   }
   fx.draw(cam, t);
   if (minimap && (t | 0) % 2 === 0) minimap.draw(cam, map.w, map.h);
-  requestAnimationFrame(loop);
 }
 
 // ------------------------------------------------------------------ interação
@@ -191,6 +229,20 @@ function bindUI() {
   const stage = $("#stage");
   const tip = $("#tooltip");
   window.addEventListener("resize", () => { resize(); });
+  document.addEventListener("fullscreenchange", () => { resize(); setTimeout(resize, 250); });
+  if (window.ResizeObserver) new ResizeObserver(() => resize()).observe(stage);
+
+  // duplo clique: aproximar (Shift: afastar), suavemente, mantendo o ponto debaixo do rato
+  canvas.addEventListener("dblclick", (e) => {
+    const z = Math.max(0.45, Math.min(60, S.cam.z * (e.shiftKey ? 0.5 : 2.2)));
+    const wx = (e.offsetX - map.w / 2) / S.cam.z + S.cam.x, wy = (e.offsetY - map.h / 2) / S.cam.z + S.cam.y;
+    flight = { from: { ...S.cam }, to: { x: wx - (e.offsetX - map.w / 2) / z, y: wy - (e.offsetY - map.h / 2) / z, z }, t0: performance.now(), dur: 450 };
+  });
+
+  $("#distbtn").addEventListener("click", (e) => { e.stopPropagation(); toggleDistrictMenu(); });
+  $("#distmenu").addEventListener("click", (e) => { const b = e.target.closest("button[data-iso]"); if (b) goDistrict(b.dataset.iso); });
+  document.addEventListener("click", (e) => { if (!e.target.closest("#distmenu, #distbtn")) $("#distmenu").hidden = true; });
+  $("#fullscreen").addEventListener("click", toggleFullscreen);
 
   stage.addEventListener("wheel", (e) => {
     if (e.target.closest(".panel, .banner")) return;
@@ -289,14 +341,23 @@ function bindUI() {
     if (map.w < 900) p.classList.add("collapsed");
   }
   $("#refresh").addEventListener("click", refreshAll);
-  $("#city .close").addEventListener("click", closeConcelho);
+  $("#city .close").addEventListener("click", closePanel);
   $("#unit .close").addEventListener("click", () => { $("#unit").hidden = true; if (S.selectedPlane) S.selectedPlane.follow = false; S.selectedPlane = null; });
   window.addEventListener("keydown", (e) => {
     if (e.target.tagName === "INPUT") return;
-    if (e.key === "Escape") { closeConcelho(); $("#unit").hidden = true; S.selectedPlane = null; }
+    if (e.key === "Escape") {
+      $("#unit").hidden = true; S.selectedPlane = null;
+      if (!$("#distmenu").hidden) $("#distmenu").hidden = true;
+      else if (S.panel?.kind === "concelho" && S.focus) openDistrict(S.focus.d, false);
+      else closePanel();
+    }
+    if (e.key === "d" || e.key === "D") toggleDistrictMenu();
+    if (e.key === "f" || e.key === "F") toggleFullscreen();
+    if (e.key === "]" || e.key === "PageDown") cycleDistrict(1);
+    if (e.key === "[" || e.key === "PageUp") cycleDistrict(-1);
     if (e.key === "+" || e.key === "=") zoomAt(map.w / 2, map.h / 2, 1.3);
     if (e.key === "-") zoomAt(map.w / 2, map.h / 2, 0.77);
-    if (e.key === "0") fitView();
+    if (e.key === "0") { closePanel(); fitView(); }
     if (e.key === "/") { e.preventDefault(); $("#search").focus(); }
     const pan = 80 / S.cam.z;
     if (e.key === "ArrowLeft") { S.cam.x -= pan; camDirty = true; }
@@ -309,24 +370,84 @@ function bindUI() {
   document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - (S.live.updated || 0) > 5 * 60e3) refreshAll(); });
 }
 
+function toggleDistrictMenu() {
+  const m = $("#distmenu");
+  if (m.hidden) m.innerHTML = districtMenuHtml(S);
+  m.hidden = !m.hidden;
+}
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen?.();
+  else document.documentElement.requestFullscreen?.().catch(() => {});
+}
+
 function clickMap(e) {
   const p = planeAtScreen(e.offsetX, e.offsetY);
   if (p) return selectPlane(p);
   const c = cellAtScreen(e.offsetX, e.offsetY);
   if (c && c.concelho && c.territory) openConcelho(c.concelho, false);
-  else closeConcelho();
+  else closePanel();
 }
+
+function setFocus(d) {
+  if (!d) { S.focus = null; camDirty = true; return; }
+  if (S.focus?.d === d) return;
+  if (!d.rings) d.rings = chainRings(boundarySegs(S.regions, (c) => c.district === d && c.territory));
+  S.focus = { d, rings: d.rings, color: DISTRICT_COLORS[d.iso] || "#f2c94c", t0: performance.now() };
+  camDirty = true;
+}
+
+function openDistrict(d, fly = true) {
+  if (!d) return;
+  setFocus(d);
+  S.selection = null;
+  S.panel = { kind: "district", d };
+  const body = $("#citybody");
+  body.innerHTML = districtHtml(S, d);
+  $("#city").hidden = false;
+  $("#city").scrollTop = 0;
+  body.querySelector(".dlist").addEventListener("click", (e) => {
+    const li = e.target.closest("li[data-c]");
+    if (li) openConcelho(S.concelhos[+li.dataset.c]);
+  });
+  body.querySelector(".clink")?.addEventListener("click", (e) => { e.preventDefault(); openConcelho(d.capital); });
+  body.querySelectorAll(".dnav button").forEach((b) => b.addEventListener("click", () => goDistrict(b.dataset.go)));
+  if (d.capital) fillConcelhoLive(S, d.capital, DEMO, () => S.panel?.kind === "district" && S.panel.d === d);
+  if (fly) fitBounds(d.bounds, d.iso >= "PT-20" ? 14 : 11);
+  $("#distmenu").hidden = true;
+  camDirty = true;
+}
+function goDistrict(iso) {
+  if (iso === "PT") {
+    closePanel();
+    const from = { ...S.cam };
+    fitView();
+    flight = { from, to: { ...S.cam }, t0: performance.now(), dur: 1100 };
+    Object.assign(S.cam, from);
+    $("#distmenu").hidden = true;
+    return;
+  }
+  openDistrict(S.districts.find((d) => d.iso === iso));
+}
+function cycleDistrict(step) {
+  const cur = S.focus?.d || S.panel?.d;
+  const i = cur ? S.districts.indexOf(cur) : -1;
+  openDistrict(S.districts[(i + step + S.districts.length) % S.districts.length]);
+}
+function closePanel() { closeConcelho(); setFocus(null); S.panel = null; }
 
 function openConcelho(c, fly = true) {
   S.selection = { conc: c, segs: outlineOf(S.regions, c) };
+  if (S.focus && c.district && S.focus.d !== c.district) setFocus(c.district);
+  S.panel = { kind: "concelho", c };
   $("#citybody").innerHTML = concelhoHtml(S, c);
   $("#city").hidden = false;
   $("#city").scrollTop = 0;
+  $("#citybody .dlink")?.addEventListener("click", (e) => { e.preventDefault(); openDistrict(c.district); });
   fillConcelhoLive(S, c, DEMO);
   if (fly && c.world) flyTo(c.world, Math.max(S.cam.z, c.cell?.region.place.s !== 1 ? 9 : Math.min(9, 4 + 30000 / Math.max(800, c.area * 60))));
   camDirty = true;
 }
-function closeConcelho() { $("#city").hidden = true; S.selection = null; camDirty = true; }
+function closeConcelho() { $("#city").hidden = true; S.selection = null; S.panel = null; camDirty = true; }
 
 function selectPlane(p) {
   S.selectedPlane = p;
@@ -502,7 +623,8 @@ function renderEvents() {
     const li = document.createElement("li");
     li.dataset.icon = it.icon;
     li.innerHTML = it.html;
-    if (it.go) li.addEventListener("click", () => flyTo(it.go, 7));
+    if (it.d) li.addEventListener("click", () => openDistrict(it.d));
+    else if (it.go) li.addEventListener("click", () => flyTo(it.go, 7));
     ol.appendChild(li);
   }
   $("#events h2 .count").textContent = items.length ? `(${items.length})` : "";
@@ -523,8 +645,11 @@ function updateStatus() {
   if (S.live.updated) txt += `Atualizado às ${new Date(S.live.updated).toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" })}`;
   if (!DEMO && S.live.planeSrc) txt += ` · aviões: ${S.live.planeSrc}`;
   if (failed.length >= 5) txt += " · sem ligação às fontes (experimenta ?demo=1)";
-  else if (failed.length) txt += ` · indisponível: ${failed.join(", ")}`;
+  else if (failed.length) txt += ` · indisponível: ${failed.join(", ")} (passa o rato para ver porquê)`;
   status(txt);
+  const why = Object.entries(S.live.errors).map(([k, m]) => `${names[k] || k}: ${m}`);
+  $("#status").title = why.join("\n");
+  for (const w of why) if (!updateStatus.seen?.has(w)) { (updateStatus.seen ||= new Set()).add(w); console.warn("[fonte indisponível]", w); }
 }
 
 function updateClock() {

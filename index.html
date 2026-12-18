@@ -26,13 +26,15 @@
     <li data-k="planes" title="Aviões no ar agora (ADS-B)"><i>✈️</i><b>—</b><span>Aviões</span></li>
     <li data-k="aqi" title="Pior índice europeu de qualidade do ar nas capitais (Open-Meteo / CAMS)"><i>🍃</i><b>—</b><span>Ar</span></li>
   </ul>
+  <button id="distbtn" class="tbtn" title="Ir para um distrito (tecla D)">🗺️ <span>Distritos</span></button>
   <div class="searchbox">
-    <input id="search" type="search" placeholder="Procurar concelho ou monumento…  ( / )" autocomplete="off" spellcheck="false">
+    <input id="search" type="search" placeholder="Procurar distrito, concelho ou monumento…  ( / )" autocomplete="off" spellcheck="false">
     <ul id="searchlist" hidden></ul>
   </div>
   <div id="turn">
     <div id="sun" title="Nascer e pôr do sol em Lisboa"></div>
     <div id="clock">—</div>
+    <button id="fullscreen" class="tbtn" title="Ecrã inteiro (tecla F)">⛶</button>
     <button id="refresh" title="Atualizar dados agora">↻</button>
   </div>
 </header>
@@ -45,6 +47,7 @@
 
   <nav id="lensbar" aria-label="Lentes"></nav>
   <div id="lenslegend" class="panel" hidden></div>
+  <div id="distmenu" class="panel" hidden></div>
 
   <aside id="layers" class="panel">
     <h2>Camadas</h2>

@@ -4,7 +4,13 @@ async function getJSON(url, ms = 15000) {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), ms);
   try {
-    const r = await fetch(url, { signal: ctl.signal, cache: "no-store" });
+    let r;
+    try {
+      r = await fetch(url, { signal: ctl.signal, cache: "no-store" });
+    } catch (e) {
+      // o navegador não diz se foi a rede ou CORS; o pedido nem chegou a ter resposta
+      throw new Error(e.name === "AbortError" ? "tempo esgotado" : "sem resposta (rede ou bloqueio do navegador)");
+    }
     if (!r.ok) throw new Error("HTTP " + r.status);
     return await r.json();
   } finally {
@@ -168,10 +174,14 @@ export async function loadQuakes() {
   const since = Date.now() - 48 * 3.6e6;
   try {
     const parts = await Promise.all([7, 3].map((a) => getJSON(`https://api.ipma.pt/open-data/observation/seismic/${a}.json`)));
-    const list = [];
+    const list = [], seen = new Set();
     for (const p of parts) for (const q of p.data || []) {
+      const id = q.time + q.lat + q.lon;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      // o IPMA usa -99 quando a magnitude ainda não foi calculada
       const time = Date.parse(q.time), mag = parseFloat(q.magnitud);
-      if (!(time >= since) || !isFinite(mag)) continue;
+      if (!(time >= since) || !isFinite(mag) || mag < -5) continue;
       list.push({ time, mag, lat: +q.lat, lon: +q.lon, depth: +q.depth, place: q.obsRegion || q.local || "", sensed: q.sensed });
     }
     return { list, src: "IPMA" };
@@ -179,14 +189,17 @@ export async function loadQuakes() {
     const d = await getJSON("https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&minlatitude=30&maxlatitude=44&minlongitude=-33&maxlongitude=-5&minmagnitude=1&starttime=" + new Date(since).toISOString());
     return {
       src: "USGS",
-      list: d.features.map((f) => ({ time: f.properties.time, mag: f.properties.mag, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], depth: f.geometry.coordinates[2], place: f.properties.place })),
+      list: d.features.filter((f) => f.properties.mag != null && f.properties.mag > -5).map((f) => ({ time: f.properties.time, mag: f.properties.mag, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], depth: f.geometry.coordinates[2], place: f.properties.place })),
     };
   }
 }
 
 export async function loadFires() {
-  const d = await getJSON("https://api.fogos.pt/v2/incidents/active?all=1");
-  return (d.data || d || [])
+  // só incêndios (sem "all=1", que traz todas as ocorrências da proteção civil e pode demorar demasiado)
+  let d;
+  try { d = await getJSON("https://api.fogos.pt/v2/incidents/active", 25000); }
+  catch (e) { d = await getJSON("https://api.fogos.pt/new/fires", 25000); }
+  return (Array.isArray(d) ? d : d.data || [])
     .map((i) => ({
       id: String(i.id), lat: +i.lat, lon: +i.lng, district: i.district, concelho: i.concelho, freguesia: i.freguesia,
       nature: i.natureza || "", status: i.status || "", man: +i.man || 0, terrain: +i.terrain || 0, aerial: +i.aerial || 0, important: !!i.important,
@@ -196,17 +209,30 @@ export async function loadFires() {
 
 // ------------------------------------------------------------------ aviões (ADS-B, fontes comunitárias abertas)
 const PLANE_AREAS = [[39.6, -8.0, 250], [32.75, -16.9, 90], [38.4, -27.8, 200]];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Fontes comunitárias. airplanes.live aceita 1 pedido por segundo; a OpenSky tem quota diária, por isso
+// só é usada em último recurso e no máximo uma vez por minuto (os aviões continuam a mover-se por estimativa).
 const PLANE_SOURCES = [
-  (lat, lon, nm) => `https://api.adsb.lol/v2/lat/${lat}/lon/${lon}/dist/${nm}`,
-  (lat, lon, nm) => `https://api.airplanes.live/v2/point/${lat}/${lon}/${nm}`,
+  { name: "adsb.lol", get: (areas) => Promise.all(areas.map(([la, lo, nm]) => getJSON(`https://api.adsb.lol/v2/lat/${la}/lon/${lo}/dist/${nm}`, 12000))) },
+  { name: "airplanes.live", get: async (areas) => { const out = []; for (const [la, lo, nm] of areas) { out.push(await getJSON(`https://api.airplanes.live/v2/point/${la}/${lo}/${nm}`, 12000)); await sleep(1100); } return out; } },
+  { name: "OpenSky", minGap: 60e3, get: async () => [openskyToAc(await getJSON("https://opensky-network.org/api/states/all?lamin=36.4&lomin=-10.2&lamax=42.6&lomax=-6", 15000))] },
 ];
-let planeSource = 0;
+function openskyToAc(d) {
+  // [icao24, callsign, país, t_pos, t_last, lon, lat, alt_baro(m), no_solo, vel(m/s), rumo, v_vert(m/s), …, alt_geo, squawk]
+  return { ac: (d.states || []).map((s) => ({
+    hex: s[0], flight: s[1], lon: s[5], lat: s[6], alt_baro: s[8] ? "ground" : s[7] != null ? s[7] / 0.3048 : null, alt_geom: s[13] != null ? s[13] / 0.3048 : null,
+    gs: s[9] != null ? s[9] * 1.94384 : 0, track: s[10] ?? 0, baro_rate: s[11] != null ? (s[11] / 0.3048) * 60 : 0, squawk: s[14], seen_pos: d.time && s[3] ? d.time - s[3] : 0,
+  })) };
+}
+let planeSource = 0, planeCache = null;
 export async function loadPlanes() {
-  let lastErr;
+  const errs = [];
   for (let k = 0; k < PLANE_SOURCES.length; k++) {
     const src = (planeSource + k) % PLANE_SOURCES.length;
+    const S = PLANE_SOURCES[src];
+    if (S.minGap && planeCache?.src === S.name && Date.now() - planeCache.t < S.minGap) return planeCache.out;
     try {
-      const res = await Promise.all(PLANE_AREAS.map(([la, lo, nm]) => getJSON(PLANE_SOURCES[src](la, lo, nm), 12000)));
+      const res = await S.get(PLANE_AREAS);
       planeSource = src;
       const seen = new Map();
       for (const r of res) for (const a of r.ac || r.aircraft || []) {
@@ -218,12 +244,14 @@ export async function loadPlanes() {
           seenPos: a.seen_pos ?? 0,
         });
       }
-      return { list: [...seen.values()], src: src === 0 ? "adsb.lol" : "airplanes.live" };
+      const out = { list: [...seen.values()], src: S.name };
+      planeCache = { src: S.name, t: Date.now(), out };
+      return out;
     } catch (e) {
-      lastErr = e;
+      errs.push(`${S.name}: ${e.message}`);
     }
   }
-  throw lastErr;
+  throw new Error(errs.join("; "));
 }
 
 // ------------------------------------------------------------------ modo demonstração (?demo=1)

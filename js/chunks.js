@@ -5,6 +5,13 @@ import { baseColor, paintBase, paintBevel, paintBeach, paintDetail, paintResourc
 
 const C = 256; // tamanho do bloco em px CSS
 const MIN_K = -2, MAX_K = 6;
+const reported = new Set();
+export function reportOnce(what, e) {
+  const k = what + ":" + (e?.message || e);
+  if (reported.has(k)) return;
+  reported.add(k);
+  console.error(`[mapa] erro em ${what}:`, e);
+}
 const WARN = { yellow: "rgba(244,208,63,", orange: "rgba(243,140,18,", red: "rgba(231,56,40," };
 
 export class ChunkMap {
@@ -23,6 +30,7 @@ export class ChunkMap {
   invalidate() { this.version++; }
 
   resize() {
+    this.dpr = Math.min(2, window.devicePixelRatio || 1);
     const r = this.canvas.getBoundingClientRect();
     this.w = r.width; this.h = r.height;
     this.canvas.width = Math.round(r.width * this.dpr);
@@ -163,6 +171,7 @@ export class ChunkMap {
     for (const reg of S.regions) {
       const b = reg.bounds;
       if (b.x1 < x0 || b.x0 > x1 || b.y1 < y0 || b.y0 > y1) continue;
+      try {
       const R = reg.wR * p;
       const m = reg.wR * 1.5;
       const cells = reg.cellsInRect(x0 - m, y0 - m, x1 + m, y1 + m);
@@ -233,9 +242,15 @@ export class ChunkMap {
           ctx.beginPath(); ctx.arc(X(cx), Y(cy), conc.isCapital ? 3.2 : 2.4, 0, 7); ctx.fill(); ctx.stroke();
         } else paintCity(ctx, X(cx), Y(cy), R, conc, DISTRICT_COLORS[conc.iso] || "#a33");
       }
+      } catch (e) {
+        // um erro num bloco não pode parar o mapa: regista e segue com o que já foi desenhado
+        reportOnce("bloco do mapa", e);
+        ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+        ctx.globalAlpha = 1; ctx.setLineDash([]);
+      }
     }
     // rótulos dos rios (por cima)
-    if (L.rivers && p >= 5) this.drawRiverLabels(ctx, x0, y0, x1, y1, p, X, Y);
+    try { if (L.rivers && p >= 5) this.drawRiverLabels(ctx, x0, y0, x1, y1, p, X, Y); } catch (e) { reportOnce("rótulos dos rios", e); }
     return { cv, t: performance.now() };
   }
 

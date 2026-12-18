@@ -49,7 +49,10 @@ export class Banners {
     const shown = new Set();
     for (const c of S.concelhosByPriority) {
       if (!c.world) continue;
-      const isBig = c.isCapital || c.pop >= minPop || (z >= 0.8 && c.rank < 12);
+      const focus = S.focus?.d;
+      const inFocus = focus && c.district === focus;
+      if (focus && !inFocus && !(c.isCapital && z < 4)) continue;
+      const isBig = inFocus ? z >= 1.2 && (z >= 3 || c.pop >= minPop / 4 || c.isCapital) : c.isCapital || c.pop >= minPop || (z >= 0.8 && c.rank < 12);
       if (!isBig) continue;
       const x = (c.world[0] - cam.x) * z + w / 2, y = (c.world[1] - cam.y) * z + h / 2;
       if (x < -120 || y < -60 || x > w + 120 || y > h + 80) continue;
@@ -157,7 +160,7 @@ export function concelhoHtml(S, c) {
   <header style="--dc:${DISTRICT_COLORS[c.iso]}">
     <div class="tags">${c.tags.map((t) => `<span>${esc(t)}</span>`).join("")}</div>
     <h3>${esc(c.name)}</h3>
-    <div class="sub">${esc(dname)}${c.seat && c.seat !== c.name && c.seat.length < 40 ? ` · sede: ${esc(c.seat)}` : ""}</div>
+    <div class="sub"><a href="#" class="dlink" title="Ver o distrito">◂ ${c.district?.iso === "PT-20" || c.district?.iso === "PT-30" ? "" : "Distrito de "}${esc(dname)}</a>${c.seat && c.seat !== c.name && c.seat.length < 40 ? ` · sede: ${esc(c.seat)}` : ""}</div>
   </header>
   <div class="bigpop"><b>${fmt(c.pop)}</b> habitantes <span class="dim">· ${c.rank + 1}.º maior de ${S.concelhos.length}</span></div>
   <div class="stats">
@@ -187,14 +190,14 @@ export function concelhoHtml(S, c) {
   <div class="src">População: Censos 2021 via OpenStreetMap/Overture · Serviços: contagem de lugares Overture Maps · Território: ESA WorldCover + OSM · *média do hexágono mais alto · Meteorologia: Open-Meteo</div>`;
 }
 
-export async function fillConcelhoLive(S, c, demo) {
+export async function fillConcelhoLive(S, c, demo, isCurrent = () => S.selection?.conc === c) {
   const fc = $("#forecast"), aq = $("#aq-now");
   try {
     let d;
     if (demo) {
       d = { time: [0, 1, 2, 3].map((i) => new Date(Date.now() + i * 864e5).toISOString().slice(0, 10)), weather_code: [3, 61, 2, 0], temperature_2m_max: [17, 15, 18, 20], temperature_2m_min: [9, 8, 9, 10], precipitation_probability_max: [20, 80, 10, 0] };
     } else d = await live.loadForecast(c.lat, c.lon);
-    if (S.selection?.conc !== c) return;
+    if (!isCurrent()) return;
     fc.innerHTML = d.time.map((t, i) => {
       const day = new Date(t + "T12:00").toLocaleDateString("pt-PT", { weekday: "short" });
       return `<div><span>${i === 0 ? "Hoje" : day}</span><b>${live.wmo(d.weather_code[i])[1]}</b><span>${Math.round(d.temperature_2m_max[i])}° / ${Math.round(d.temperature_2m_min[i])}°</span><small>💧${d.precipitation_probability_max?.[i] ?? "—"}%</small></div>`;
@@ -202,7 +205,7 @@ export async function fillConcelhoLive(S, c, demo) {
   } catch (e) { fc.innerHTML = `<span class="dim">Previsão indisponível</span>`; }
   try {
     const a = demo ? { european_aqi: 28, pm2_5: 7 } : (await live.loadAir([c]))[0];
-    if (S.selection?.conc !== c) return;
+    if (!isCurrent()) return;
     const [t, col] = live.aqiInfo(a.european_aqi);
     aq.innerHTML = `<b style="color:${col}">${a.european_aqi ?? "—"}</b><span>Ar: ${t} · PM2.5 ${a.pm2_5 ?? "—"}</span>`;
   } catch (e) { aq.innerHTML = `<b>—</b><span>Qualidade do ar indisponível</span>`; }
@@ -284,6 +287,7 @@ const norm = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCa
 export function bindSearch(S, onPick) {
   const inp = $("#search"), list = $("#searchlist");
   const items = [
+    ...S.districts.map((d) => ({ label: d.name, sub: d.iso >= "PT-20" ? "Região autónoma" : "Distrito", key: norm(d.name + " distrito"), d, pop: 2e7 })),
     ...S.concelhos.map((c) => ({ label: c.name, sub: c.district?.short || "", key: norm(c.name + " " + c.seat), c, pop: c.pop })),
     ...S.wonders.map((w) => ({ label: w.name, sub: "Património Mundial", key: norm(w.name), w, pop: 1e7 })),
   ];
@@ -329,20 +333,24 @@ export function eventsList(S) {
   const items = [];
   const now = Date.now();
   const rank = { red: 3, orange: 2, yellow: 1 };
-  const isoName = (iso) => S.districts.find((d) => d.iso === iso)?.name || iso;
+  const groups = new Map();
   for (const [iso, e] of Object.entries(S.live.warnByIso || {})) {
-    const seen = new Set();
     for (const w of e.list) {
-      const k = w.type + w.level + w.active;
-      if (seen.has(k)) continue;
-      seen.add(k);
-      const cap = S.concelhos.find((c) => c.iso === iso && c.isCapital);
-      items.push({
-        icon: { yellow: "🟡", orange: "🟠", red: "🔴" }[w.level], sort: 100 * rank[w.level] + (w.active ? 50 : 0),
-        html: `Aviso ${live.LEVEL_PT[w.level]} de ${esc(w.type)} — ${esc(isoName(iso))}<small>${w.active ? "em vigor até" : "a partir de"} ${fmtTime(w.active ? w.end : w.start)}</small>`,
-        go: cap?.world,
-      });
+      const k = [w.type, w.level, w.active, w.active ? w.end : w.start].join("|");
+      if (!groups.has(k)) groups.set(k, { w, isos: new Set() });
+      groups.get(k).isos.add(iso);
     }
+  }
+  for (const { w, isos } of groups.values()) {
+    const ds = [...isos].map((iso) => S.districts.find((d) => d.iso === iso)).filter(Boolean);
+    const names = ds.map((d) => d.short || d.name);
+    const where = names.length > 4 ? `${names.slice(0, 4).join(", ")} e mais ${names.length - 4}` : names.join(", ");
+    const cap = ds[0]?.capital;
+    items.push({
+      icon: { yellow: "🟡", orange: "🟠", red: "🔴" }[w.level], sort: 100 * rank[w.level] + (w.active ? 50 : 0) + Math.min(20, ds.length),
+      html: `Aviso ${live.LEVEL_PT[w.level]} de ${esc(w.type)} — ${esc(where)}<small>${w.active ? "em vigor até" : "a partir de"} ${fmtTime(w.active ? w.end : w.start)}${ds.length > 1 ? ` · ${ds.length} distritos/regiões` : ""}</small>`,
+      go: cap?.world, d: ds.length === 1 ? ds[0] : null, ds,
+    });
   }
   for (const f of S.live.fires || []) {
     items.push({
@@ -355,4 +363,82 @@ export function eventsList(S) {
     items.push({ icon: "〰️", sort: 80 + q.mag * 30 - (now - q.time) / 3.6e6, html: `Sismo M${q.mag.toFixed(1)} · ${esc(q.place)}<small>${fmtTime(q.time)} · prof. ${Math.round(q.depth)} km${q.sensed ? " · sentido" : ""}</small>`, go: q.world });
   }
   return items.sort((a, b) => b.sort - a.sort);
+}
+
+// ------------------------------------------------------------------ distritos
+const REGIONAL = (d) => d.iso === "PT-20" || d.iso === "PT-30";
+
+export function districtMenuHtml(S) {
+  const W = S.live.warnByIso || {};
+  const dot = (d) => (W[d.iso]?.level ? ({ yellow: "🟡", orange: "🟠", red: "🔴" })[W[d.iso].level] : "");
+  return `<button class="dchip all" data-iso="PT">🇵🇹 <b>Portugal inteiro</b><small>${fmtK(S.districts.reduce((a, d) => a + d.pop, 0))} hab.</small></button>` +
+    S.districts.map((d) => `<button class="dchip" data-iso="${d.iso}" style="--dc:${DISTRICT_COLORS[d.iso]}"><b>${esc(d.name)}</b><small>${fmtK(d.pop)} hab. · ${d.concelhos.length} concelhos ${dot(d)}</small></button>`).join("");
+}
+
+export function districtHtml(S, d) {
+  const s = d.s;
+  const byPop = [...S.districts].sort((a, b) => b.pop - a.pop);
+  const order = S.districts.indexOf(d);
+  const prev = S.districts[(order - 1 + S.districts.length) % S.districts.length], next = S.districts[(order + 1) % S.districts.length];
+  // tempo agora em todos os concelhos do distrito
+  const wxs = S.weather?.ready ? d.concelhos.map((c) => [c, S.weather.at(c.lon, c.lat, c.cell?.h)]).filter(([, w]) => w) : [];
+  const temps = wxs.map(([, w]) => w.temp);
+  const codes = new Map();
+  for (const [, w] of wxs) codes.set(w.code, (codes.get(w.code) || 0) + 1);
+  const code = [...codes.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+  const wind = wxs.length ? Math.max(...wxs.map(([, w]) => w.gust || w.wind || 0)) : null;
+  const warns = [];
+  const seen = new Set();
+  for (const w of S.live.warnByIso?.[d.iso]?.list || []) { const k = w.type + w.level + w.active; if (!seen.has(k)) { seen.add(k); warns.push(w); } }
+  const fires = (S.live.fires || []).filter((f) => f.cell?.district === d);
+  const quakes = (S.live.quakes || []).filter((q) => d.concelhos.some((c) => haversineKm(q.lat, q.lon, c.lat, c.lon) < 25));
+  const maxPop = d.concelhos[0]?.pop || 1;
+  const rows = d.concelhos.map((c, i) => {
+    const w = wxs.find(([k]) => k === c)?.[1];
+    return `<li data-c="${c.idx}"><span class="n">${i + 1}</span><span class="nm">${c.isCapital ? "★ " : ""}${esc(c.name)}</span><span class="pb"><i style="width:${Math.max(3, (c.pop / maxPop) * 100).toFixed(0)}%"></i></span><span class="pp">${fmtK(c.pop)}</span><span class="wx">${w ? `${live.wmo(w.code)[1]} ${Math.round(w.temp)}°` : ""}</span></li>`;
+  }).join("");
+  const total = s.cells || 1;
+  const bar = FEATURE_BAR.map(([k, col]) => { const v = (s["f_" + k] || 0) / total; return v > 0.005 ? `<i style="width:${(v * 100).toFixed(1)}%;background:${col}" title="${FEATURE_PT[k]} ${(v * 100).toFixed(0)}%"></i>` : ""; }).join("");
+  const legend = FEATURE_BAR.filter(([k]) => (s["f_" + k] || 0) / total > 0.04).map(([k, col]) => `<span><b style="background:${col}"></b>${FEATURE_PT[k]} ${Math.round(((s["f_" + k] || 0) / total) * 100)}%</span>`).join("");
+  const res = [["r_wonder", "🏛️", "Património Mundial"], ["r_castle", "🏰", "Castelos e fortes"], ["r_university", "🎓", "Ensino superior"], ["r_wind", "🌀", "Aerogeradores"], ["r_solar", "☀️", "Centrais solares"], ["r_dam", "💧", "Barragens"], ["r_mine", "⛏️", "Minas e pedreiras"], ["r_airport", "✈️", "Aeroportos"], ["r_port", "⚓", "Portos"]]
+    .filter(([k]) => s[k]).map(([k, i, t]) => `<li>${i} ${t}: <b>${s[k]}</b></li>`).join("");
+  const wonders = S.wonders.filter((w) => w.conc?.district === d);
+  const y = { food: 0, prod: 0, gold: 0, sci: 0, cult: 0 };
+  for (const cell of d.cells) { const v = yields(cell); for (const k in y) y[k] += v[k]; }
+  const stat = (v, label) => `<div class="stat"><b>${v}</b><span>${label}</span></div>`;
+  return `
+  <header style="--dc:${DISTRICT_COLORS[d.iso]}">
+    <div class="dnav"><button data-go="${prev.iso}" title="${esc(prev.name)} ( [ )">◂ ${esc(prev.short || prev.name)}</button><button data-go="PT" title="Ver Portugal inteiro">🇵🇹</button><button data-go="${next.iso}" title="${esc(next.name)} ( ] )">${esc(next.short || next.name)} ▸</button></div>
+    <div class="tags"><span>${REGIONAL(d) ? "Região Autónoma" : "Distrito"}</span>${warns.some((w) => w.active) ? `<span class="warn">Aviso ${live.LEVEL_PT[S.live.warnByIso[d.iso].level] || ""}</span>` : ""}</div>
+    <h3>${esc(d.name)}</h3>
+    <div class="sub">${d.capital ? `Capital: <a href="#" class="clink" data-c="${d.capital.idx}">${esc(d.capital.name)}</a> · ` : ""}${d.concelhos.length} concelhos</div>
+  </header>
+  <div class="bigpop"><b>${fmt(d.pop)}</b> habitantes <span class="dim">· ${byPop.indexOf(d) + 1}.º de ${S.districts.length}</span></div>
+  <div class="stats">
+    ${stat(fmt(d.area) + " km²", "Área")}
+    ${stat(fmt(d.pop / Math.max(1, d.area)), "hab / km²")}
+    ${stat(fmt(s.hmax || 0) + " m", "Ponto mais alto*")}
+  </div>
+  <h4>Agora no distrito</h4>
+  <div class="stats">
+    ${stat(temps.length ? `${code != null ? live.wmo(code)[1] + " " : ""}${Math.round(Math.min(...temps))}° a ${Math.round(Math.max(...temps))}°` : "—", code != null ? live.wmo(code)[0] : "Temperatura")}
+    ${stat(wind != null ? `${Math.round(wind)} km/h` : "—", "Rajada máxima")}
+    <div class="stat" id="aq-now"><b>…</b><span>Ar na capital</span></div>
+  </div>
+  <div id="forecast" class="forecast"><span class="dim">A carregar previsão…</span></div>
+  ${warns.length ? `<h4>Avisos IPMA</h4><ul class="list">${warns.map((w) => `<li class="lvl-${w.level}">${live.LEVEL_PT[w.level]} · ${esc(w.type)}${w.active ? " · até " + fmtTime(w.end) : " (a partir de " + fmtTime(w.start) + ")"}</li>`).join("")}</ul>` : ""}
+  ${fires.length ? `<h4>🔥 Incêndios ativos</h4><ul class="list">${fires.map((f) => `<li>${esc(f.concelho || "")} · ${esc(f.nature)} · ${esc(f.status)} · ${f.man} operacionais</li>`).join("")}</ul>` : ""}
+  ${quakes.length ? `<h4>〰️ Sismos (48 h)</h4><ul class="list">${quakes.map((q) => `<li>M${q.mag.toFixed(1)} · ${esc(q.place)} · ${fmtTime(q.time)}</li>`).join("")}</ul>` : ""}
+  <h4>Concelhos <span class="dim">(clica para visitar)</span></h4>
+  <ol class="dlist">${rows}</ol>
+  <h4>Economia e serviços</h4>
+  <div class="grid6">${STAT_ICONS.map(([k, ic, t]) => `<div><b>${ic} ${fmt(s[k] || 0)}</b><span>${t}</span></div>`).join("")}
+    <div><b>🏖️ ${fmt(s.beach || 0)}</b><span>Praias</span></div><div><b>⛪ ${fmt(s.worship || 0)}</b><span>Locais de culto</span></div></div>
+  <h4>Território</h4>
+  <div class="fbar">${bar}</div>
+  <div class="flegend">${legend}</div>
+  ${res || wonders.length ? `<h4>Recursos e maravilhas</h4><ul class="list">${wonders.map((w) => `<li>🏛️ <b>${esc(w.name)}</b> (UNESCO ${w.year})</li>`).join("")}${res}</ul>` : ""}
+  <h4>Rendimentos do território <span class="dim">(estilo jogo)</span></h4>
+  <div class="yields big">${yieldsHtml(y)}</div>
+  <div class="src">Previsão e qualidade do ar: capital do distrito (Open-Meteo) · População: Censos 2021 via OpenStreetMap/Overture · *média do hexágono mais alto · Teclas [ e ] mudam de distrito</div>`;
 }
