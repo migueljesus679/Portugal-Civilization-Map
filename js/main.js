@@ -55,7 +55,7 @@ async function boot() {
   Object.defineProperty(S, "dbg", { value: { map, fx, banners }, enumerable: false });
   resize();
   fitView();
-  if (!DEMO) await live.detectProxy();
+  if (!DEMO) await live.detectProxy().catch(() => null);
   minimap = new Minimap($("#minimap"), S, (x, y) => { S.cam.x = x; S.cam.y = y; camDirty = true; });
   buildLensBar();
   bindUI();
@@ -68,7 +68,7 @@ async function boot() {
   refreshAll().then(() => {
     // aviso único: sem o servidor local o navegador bloqueia os aviões (e o fogos.pt pede chave)
     if (!DEMO && !live.hasProxy() && (S.live.errors.planes || S.live.errors.fires))
-      toast("🧭", `Aviões e incêndios precisam do <b>servidor local</b>.<br><small>Windows: duplo clique em iniciar-mapa.bat · passa o rato pela barra de baixo para mais detalhes</small>`);
+      toast("🧭", `Aviões e incêndios precisam de um <b>proxy</b> (Cloudflare Worker ou servidor local).<br><small>Passa o rato pela barra de baixo para ver como; instruções no README.</small>`);
   });
   setInterval(() => !document.hidden && refreshEvents(), 5 * 60e3);
   setInterval(() => !document.hidden && refreshWeather(), 15 * 60e3);
@@ -664,14 +664,14 @@ function updateStatus() {
   let txt = DEMO ? "⚠ MODO DEMONSTRAÇÃO — dados ao vivo fictícios · " : "";
   if (S.live.updated) txt += `Atualizado às ${new Date(S.live.updated).toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" })}`;
   if (!DEMO && S.live.planeSrc) txt += ` · aviões: ${S.live.planeSrc}`;
-  if (!DEMO && live.hasProxy()) txt += " · via servidor local";
+  if (!DEMO && live.hasProxy()) txt += live.proxyKind() === "nuvem" ? " · via proxy na nuvem" : " · via servidor local";
   if (failed.length >= 5) txt += " · sem ligação às fontes (experimenta ?demo=1)";
   else if (failed.length) txt += ` · indisponível: ${failed.join(", ")} (passa o rato para ver porquê)`;
   status(txt);
   const why = Object.entries(S.live.errors).map(([k, m]) => `${names[k] || k}: ${m}`);
   const blocked = /bloqueio do navegador|HTTP 403/.test(why.filter((w) => !w.startsWith(names.fires)).join(" "));
   $("#status").title = why.join("\n") + (blocked && !live.hasProxy()
-    ? "\n\nO navegador está a bloquear os aviões. Abre o mapa com o servidor local, que faz os pedidos por ti:\n  Windows: duplo clique em iniciar-mapa.bat (ou py tools\\servidor.py)\n  macOS/Linux: python3 tools/servidor.py"
+    ? "\n\nO navegador está a bloquear os aviões. É preciso um proxy:\n  no GitHub Pages: o Cloudflare Worker (tools/cloudflare-worker.js; endereço em js/config.js) — ver README\n  no teu computador: iniciar-mapa.bat (Windows) ou python3 tools/servidor.py"
     : "");
   for (const w of why) if (!updateStatus.seen?.has(w)) { (updateStatus.seen ||= new Set()).add(w); console.warn("[fonte indisponível]", w); }
 }

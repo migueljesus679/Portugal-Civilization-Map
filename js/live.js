@@ -1,4 +1,5 @@
 // Fontes de dados em tempo real (pedidos feitos pelo navegador). Cada fonte é independente.
+import { PROXY_NUVEM } from "./config.js";
 
 async function getJSON(url, ms = 15000) {
   const ctl = new AbortController();
@@ -22,20 +23,44 @@ async function getJSON(url, ms = 15000) {
   }
 }
 
-// Proxy local (tools/servidor.py): quando o mapa é servido por ele, as fontes que o navegador
-// bloqueia (CORS, filtros, recusa de pedidos de páginas web) passam pelo teu computador.
-let proxy = false, fogosToken = false;
-export async function detectProxy() {
+// Proxy para as fontes que o navegador bloqueia (CORS, filtros, recusa de pedidos de páginas web):
+//  - local: tools/servidor.py, quando é ele a servir o mapa;
+//  - na nuvem: um Cloudflare Worker (tools/cloudflare-worker.js), para o mapa no GitHub Pages.
+let proxy = null, fogosToken = false; // proxy = { base, kind: "local" | "nuvem" }
+async function ping(url) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 6000);
   try {
-    const r = await fetch("proxy/ping", { cache: "no-store" });
+    const r = await fetch(url, { cache: "no-store", signal: ctl.signal });
     const j = r.ok ? await r.json() : null;
-    proxy = j?.ok === true;
-    fogosToken = !!j?.fogosToken;
-  } catch (e) { proxy = false; }
+    return j?.ok === true ? j : null;
+  } catch (e) { return null; } finally { clearTimeout(t); }
+}
+export function cloudProxyUrl() {
+  const q = new URLSearchParams(location.search).get("proxy");
+  try {
+    if (q === "0") localStorage.removeItem("ptmap.proxy");
+    else if (q && /^https:\/\//.test(q)) localStorage.setItem("ptmap.proxy", q);
+  } catch (e) { /* sem localStorage */ }
+  let saved = null;
+  try { saved = localStorage.getItem("ptmap.proxy"); } catch (e) { /* idem */ }
+  return (saved || PROXY_NUVEM || "").replace(/\/+$/, "");
+}
+export async function detectProxy() {
+  proxy = null; fogosToken = false;
+  // o servidor local só existe em localhost (no GitHub Pages nem se pergunta)
+  let j = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) ? await ping("proxy/ping") : null;
+  if (j) proxy = { base: "proxy?u=", kind: "local" };
+  else {
+    const cloud = cloudProxyUrl();
+    if (cloud && (j = await ping(cloud + "/ping"))) proxy = { base: cloud + "/?u=", kind: "nuvem" };
+  }
+  fogosToken = !!j?.fogosToken;
   return proxy;
 }
-export const hasProxy = () => proxy;
-const via = (url) => (proxy ? "proxy?u=" + encodeURIComponent(url) : url);
+export const hasProxy = () => !!proxy;
+export const proxyKind = () => proxy?.kind || null;
+const via = (url) => (proxy ? proxy.base + encodeURIComponent(url) : url);
 
 export const WMO = {
   0: ["Céu limpo", "☀️"], 1: ["Pouco nublado", "🌤️"], 2: ["Parcialmente nublado", "⛅"], 3: ["Nublado", "☁️"],
@@ -222,11 +247,12 @@ export async function loadFires() {
     try { d = await getJSON(via("https://api.fogos.pt/v2/incidents/active"), 25000); }
     catch (e) { d = await getJSON(via("https://api.fogos.pt/new/fires"), 25000); }
   } catch (e) {
+    const onde = proxy?.kind === "nuvem" ? "no segredo FOGOS_TOKEN do Cloudflare Worker" : "em tools/fogos-token.txt";
     const hint = !proxy
-      ? "o fogos.pt exige agora uma chave de acesso: pede-a em fogos.pt/api e abre o mapa com o servidor local"
+      ? "o fogos.pt exige uma chave de acesso, usada através do proxy (Cloudflare Worker no GitHub Pages, ou servidor local): ver README"
       : !fogosToken
-        ? "o fogos.pt exige agora uma chave de acesso: pede-a em fogos.pt/api e guarda-a em tools/fogos-token.txt"
-        : "a chave em tools/fogos-token.txt foi recusada ou o fogos.pt está em baixo";
+        ? `falta a chave do fogos.pt ${onde}`
+        : `a chave ${onde} foi recusada ou o fogos.pt está em baixo`;
     throw new Error(`${e.message} — ${hint}`);
   }
   return (Array.isArray(d) ? d : d.data || [])
