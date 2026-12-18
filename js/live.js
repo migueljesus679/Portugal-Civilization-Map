@@ -24,11 +24,13 @@ async function getJSON(url, ms = 15000) {
 
 // Proxy local (tools/servidor.py): quando o mapa é servido por ele, as fontes que o navegador
 // bloqueia (CORS, filtros, recusa de pedidos de páginas web) passam pelo teu computador.
-let proxy = false;
+let proxy = false, fogosToken = false;
 export async function detectProxy() {
   try {
     const r = await fetch("proxy/ping", { cache: "no-store" });
-    proxy = r.ok && (await r.json()).ok === true;
+    const j = r.ok ? await r.json() : null;
+    proxy = j?.ok === true;
+    fogosToken = !!j?.fogosToken;
   } catch (e) { proxy = false; }
   return proxy;
 }
@@ -213,9 +215,20 @@ export async function loadQuakes() {
 
 export async function loadFires() {
   // só incêndios (sem "all=1", que traz todas as ocorrências da proteção civil e pode demorar demasiado)
+  // A API do fogos.pt passou a exigir uma chave pessoal (cabeçalho FOGOS-PT-AUTH). A chave fica no servidor
+  // local (tools/fogos-token.txt) e nunca na página; sem ela, explica-se o que falta.
   let d;
-  try { d = await getJSON(via("https://api.fogos.pt/v2/incidents/active"), 25000); }
-  catch (e) { d = await getJSON(via("https://api.fogos.pt/new/fires"), 25000); }
+  try {
+    try { d = await getJSON(via("https://api.fogos.pt/v2/incidents/active"), 25000); }
+    catch (e) { d = await getJSON(via("https://api.fogos.pt/new/fires"), 25000); }
+  } catch (e) {
+    const hint = !proxy
+      ? "o fogos.pt exige agora uma chave de acesso: pede-a em fogos.pt/api e abre o mapa com o servidor local"
+      : !fogosToken
+        ? "o fogos.pt exige agora uma chave de acesso: pede-a em fogos.pt/api e guarda-a em tools/fogos-token.txt"
+        : "a chave em tools/fogos-token.txt foi recusada ou o fogos.pt está em baixo";
+    throw new Error(`${e.message} — ${hint}`);
+  }
   return (Array.isArray(d) ? d : d.data || [])
     .map((i) => ({
       id: String(i.id), lat: +i.lat, lon: +i.lng, district: i.district, concelho: i.concelho, freguesia: i.freguesia,

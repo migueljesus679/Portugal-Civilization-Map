@@ -9,6 +9,12 @@ Uso:
     python3 tools/servidor.py            (Windows: py tools\\servidor.py)
     python3 tools/servidor.py --porta 8080 --sem-abrir
 
+Incêndios: a API do fogos.pt passou a exigir uma chave pessoal (cabeçalho FOGOS-PT-AUTH), pedida em
+https://fogos.pt/api. Quando a tiveres, guarda-a na primeira linha de tools/fogos-token.txt (este ficheiro
+não vai para o git) ou passa-a com --fogos-token / variável FOGOS_PT_TOKEN. Fica só neste computador:
+nunca é enviada para a página nem para outro serviço além do api.fogos.pt.
+Se o fogos.pt te pedir um User-Agent específico, usa --user-agent "...".
+
 Depois abre http://localhost:8000/ (abre sozinho por omissão).
 Só usa a biblioteca padrão do Python 3.8+ e só aceita ligações deste computador.
 """
@@ -40,6 +46,21 @@ CABECALHOS = {
     "User-Agent": "mapa-portugal-local/1.0 (visualizador pessoal)",
     "Accept": "application/json",
 }
+FICHEIRO_TOKEN = os.path.join(RAIZ, "tools", "fogos-token.txt")
+FOGOS_TOKEN = ""  # definido em main()
+
+
+def ler_token(arg):
+    if arg:
+        return arg.strip()
+    if os.environ.get("FOGOS_PT_TOKEN"):
+        return os.environ["FOGOS_PT_TOKEN"].strip()
+    try:
+        with open(FICHEIRO_TOKEN, encoding="utf-8") as f:
+            linha = f.readline().strip()
+            return "" if linha.startswith("#") else linha
+    except OSError:
+        return ""
 
 _cache = {}
 _trinco = threading.Lock()
@@ -52,7 +73,10 @@ def buscar(url):
         hit = _cache.get(url)
         if hit and agora - hit[0] < CACHE_S:
             return hit[1], hit[2], hit[3]
-    pedido = urllib.request.Request(url, headers=CABECALHOS)
+    cab = dict(CABECALHOS)
+    if FOGOS_TOKEN and urllib.parse.urlsplit(url).hostname == "api.fogos.pt":
+        cab["FOGOS-PT-AUTH"] = FOGOS_TOKEN  # só para o fogos.pt
+    pedido = urllib.request.Request(url, headers=cab)
     try:
         with urllib.request.urlopen(pedido, timeout=TEMPO_LIMITE, context=_ssl) as r:
             corpo, estado, tipo = r.read(), r.status, r.headers.get("Content-Type", "application/json")
@@ -91,7 +115,8 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         partes = urllib.parse.urlsplit(self.path)
         if partes.path == "/proxy/ping":
-            return self.responder(200, "application/json", json.dumps({"ok": True, "hosts": sorted(PERMITIDOS)}).encode())
+            info = {"ok": True, "hosts": sorted(PERMITIDOS), "fogosToken": bool(FOGOS_TOKEN)}
+            return self.responder(200, "application/json", json.dumps(info).encode())
         if partes.path == "/proxy":
             url = urllib.parse.parse_qs(partes.query).get("u", [""])[0]
             alvo = urllib.parse.urlsplit(url)
@@ -114,11 +139,22 @@ def main():
     ap = argparse.ArgumentParser(description="Servidor local do mapa de Portugal (com proxy para incêndios e aviões).")
     ap.add_argument("--porta", type=int, default=8000)
     ap.add_argument("--sem-abrir", action="store_true", help="não abrir o navegador")
+    ap.add_argument("--fogos-token", default="", help="chave da API do fogos.pt (em alternativa a tools/fogos-token.txt)")
+    ap.add_argument("--user-agent", default="", help="User-Agent a usar nos pedidos (o fogos.pt pede um identificável)")
     a = ap.parse_args()
+    global FOGOS_TOKEN
+    FOGOS_TOKEN = ler_token(a.fogos_token)
+    if a.user_agent:
+        CABECALHOS["User-Agent"] = a.user_agent
     srv = ThreadingHTTPServer(("127.0.0.1", a.porta), Handler)
     url = f"http://localhost:{a.porta}/"
     print(f"Mapa em {url}  (Ctrl+C para parar)")
     print("Proxy ativo para:", ", ".join(sorted(PERMITIDOS)))
+    if FOGOS_TOKEN:
+        print("fogos.pt: a usar a chave de acesso configurada.")
+    else:
+        print("fogos.pt: sem chave de acesso. A API exige agora uma (pede-a em https://fogos.pt/api e guarda-a")
+        print("          em tools/fogos-token.txt). Sem ela os incêndios ficam indisponíveis; o resto funciona.")
     if not a.sem_abrir:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:

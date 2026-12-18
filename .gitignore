@@ -1,1 +1,3 @@
 .cache/
+tools/fogos-token.txt
+__pycache__/

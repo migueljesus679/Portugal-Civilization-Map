@@ -65,7 +65,11 @@ async function boot() {
     else if (it.w) flyTo(it.w.world, 8);
   });
   requestAnimationFrame(loop);
-  refreshAll();
+  refreshAll().then(() => {
+    // aviso único: sem o servidor local o navegador bloqueia os aviões (e o fogos.pt pede chave)
+    if (!DEMO && !live.hasProxy() && (S.live.errors.planes || S.live.errors.fires))
+      toast("🧭", `Aviões e incêndios precisam do <b>servidor local</b>.<br><small>Windows: duplo clique em iniciar-mapa.bat · passa o rato pela barra de baixo para mais detalhes</small>`);
+  });
   setInterval(() => !document.hidden && refreshEvents(), 5 * 60e3);
   setInterval(() => !document.hidden && refreshWeather(), 15 * 60e3);
   setInterval(() => !document.hidden && S.layers.planes && refreshPlanes(), 15e3);
@@ -665,9 +669,9 @@ function updateStatus() {
   else if (failed.length) txt += ` · indisponível: ${failed.join(", ")} (passa o rato para ver porquê)`;
   status(txt);
   const why = Object.entries(S.live.errors).map(([k, m]) => `${names[k] || k}: ${m}`);
-  const blocked = /bloqueio do navegador|HTTP 403/.test(why.join(" "));
+  const blocked = /bloqueio do navegador|HTTP 403/.test(why.filter((w) => !w.startsWith(names.fires)).join(" "));
   $("#status").title = why.join("\n") + (blocked && !live.hasProxy()
-    ? "\n\nO navegador está a bloquear estas fontes. Abre o mapa com o servidor local, que faz os pedidos por ti:\n  python3 tools/servidor.py   (Windows: py tools\\servidor.py, ou duplo clique em iniciar-mapa.bat)"
+    ? "\n\nO navegador está a bloquear os aviões. Abre o mapa com o servidor local, que faz os pedidos por ti:\n  Windows: duplo clique em iniciar-mapa.bat (ou py tools\\servidor.py)\n  macOS/Linux: python3 tools/servidor.py"
     : "");
   for (const w of why) if (!updateStatus.seen?.has(w)) { (updateStatus.seen ||= new Set()).add(w); console.warn("[fonte indisponível]", w); }
 }

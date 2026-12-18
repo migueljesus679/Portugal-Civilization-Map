@@ -20,9 +20,19 @@ python3 tools/servidor.py          # Windows: py tools\servidor.py, ou duplo cli
 ```
 
 O servidor serve o mapa e faz por ti os pedidos às fontes que o navegador bloqueia quando é a página a pedi-los
-(incêndios do fogos.pt e aviões do adsb.lol, airplanes.live e OpenSky: CORS, filtros de anúncios ou recusa de pedidos
-de navegador, como o `HTTP 403` do airplanes.live). Só aceita ligações do próprio computador e só reencaminha
-para esses quatro serviços. A barra inferior diz «via servidor local» quando está ativo.
+(aviões do adsb.lol, airplanes.live e OpenSky: CORS, filtros de anúncios ou recusa de pedidos de navegador, como o
+`HTTP 403` do airplanes.live). Só aceita ligações do próprio computador e só reencaminha para os serviços listados.
+A barra inferior diz «via servidor local» quando está ativo. Deixa a janela do servidor aberta enquanto usas o mapa.
+
+**Incêndios (fogos.pt):** a API do fogos.pt passou a exigir uma chave pessoal em todos os pedidos (cabeçalho
+`FOGOS-PT-AUTH`), atribuída a pedido em [fogos.pt/api](https://fogos.pt/api) (ver também os
+[termos](https://fogos.pt/api-termos), que pedem atribuição e proíbem uso comercial). Quando a tiveres:
+
+1. cria o ficheiro `tools/fogos-token.txt` com a chave na primeira linha (o ficheiro está no `.gitignore`);
+2. abre o mapa com o servidor local (ele junta a chave aos pedidos ao `api.fogos.pt` e a chave nunca chega à página).
+
+Também podes passar a chave com `--fogos-token` ou pela variável `FOGOS_PT_TOKEN`, e um User-Agent próprio com
+`--user-agent` se o fogos.pt o pedir.
 
 Também funciona como página estática simples (sem o proxy, algumas fontes podem ficar indisponíveis):
 
@@ -74,7 +84,7 @@ Settings → Pages → *Deploy from a branch* → escolher o ramo e a pasta `/ (
 | Qualidade do ar (índice europeu, PM2.5…) | [Open-Meteo Air Quality](https://open-meteo.com/en/docs/air-quality-api) (CAMS) | 15 min |
 | Avisos meteorológicos | [IPMA](https://api.ipma.pt/) | 5 min |
 | Sismos (últimas 48 h) | IPMA (recurso: USGS) | 5 min |
-| Incêndios ativos | [fogos.pt](https://fogos.pt/) (dados ANEPC) | 5 min |
+| Incêndios ativos | [fogos.pt](https://fogos.pt/) (dados ANEPC; precisa de chave e do servidor local) | 5 min |
 | Aviões | [adsb.lol](https://adsb.lol/) (recursos: airplanes.live, [OpenSky](https://opensky-network.org/)) | 15 s (OpenSky: 1 min) |
 | Dia e noite | posição real do sol, calculada no navegador | contínuo |
 
@@ -119,6 +129,7 @@ js/fx.js                animações: dia/noite, luzes, nuvens, chuva, neve, rel�
 js/lenses.js            lentes (política, população, relevo, temperatura, turismo, comércio)
 js/live.js              fontes ao vivo + modo demonstração (usa o proxy local quando existe)
 tools/servidor.py       servidor local com proxy para incêndios e aviões (só biblioteca padrão)
+iniciar-mapa.bat        abre o servidor local no Windows com duplo clique
 js/ui.js                estandartes, dicas, painel do concelho, minimapa, pesquisa
 data/map.json           grelha (terreno, ocupação, altitude, concelho, recursos)
 data/concelhos.json     308 concelhos: sede, população, área, estatísticas, títulos
